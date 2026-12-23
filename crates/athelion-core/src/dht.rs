@@ -67,6 +67,7 @@ const ADDRESS_QUORUM: usize = 10;
 
 /// Where the DHT finds its first nodes.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Config {
     /// Nodes used to join the network, as `host:port`. They are contacted
     /// only when none of the `nodes` below answers, and learn our IP

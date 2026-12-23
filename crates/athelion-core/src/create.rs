@@ -32,6 +32,7 @@ const MAX_FILES: usize = 100_000;
 
 /// Which version of the format a torrent is written in.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Format {
     /// The first version (BEP 3), which every client reads.
     #[default]
@@ -47,6 +48,7 @@ pub enum Format {
 
 /// What goes into a torrent beside the data itself.
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct Options {
     /// The version of the format written.
     pub format: Format,

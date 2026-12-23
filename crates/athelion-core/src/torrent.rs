@@ -136,8 +136,35 @@ const RENDEZVOUS_RETURN: Duration = Duration::from_secs(8);
 const DHT_INTERVAL: Duration = Duration::from_secs(15 * 60);
 const DHT_RETRY_INTERVAL: Duration = Duration::from_secs(2 * 60);
 
+/// When a file of a torrent is downloaded, if at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum Priority {
+    /// Not downloaded.
+    Skip,
+    /// After the others.
+    Low,
+    /// As the others.
+    #[default]
+    Normal,
+    /// Before the others.
+    High,
+}
+
+/// The files to leave out, those to fetch first and those to fetch last.
+fn by_priority(priorities: &[(usize, Priority)]) -> (Vec<usize>, Vec<usize>, Vec<usize>) {
+    let last: HashMap<usize, Priority> = priorities.iter().copied().collect();
+    let of = |wanted: Priority| {
+        let mut files: Vec<usize> = last.iter().filter(|(_, priority)| **priority == wanted).map(|(file, _)| *file).collect();
+        files.sort_unstable();
+        files
+    };
+    (of(Priority::Skip), of(Priority::High), of(Priority::Low))
+}
+
 /// What a torrent is started with.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Options {
     /// The directory the torrent's files are stored below.
     pub download_dir: PathBuf,
@@ -147,14 +174,15 @@ pub struct Options {
     /// files on disk still have their expected sizes it is trusted and the
     /// full hash check is skipped.
     pub resume: Option<Vec<u8>>,
-    /// Indices of files that are not to be downloaded.
-    pub unwanted_files: Vec<usize>,
-    /// Indices of files to download before the others.
-    pub high_files: Vec<usize>,
-    /// Indices of files to download after the others.
-    pub low_files: Vec<usize>,
+    /// The files that are not downloaded as the others are, by their
+    /// indices: left out, or fetched before or after the rest. A file
+    /// that is not named is [`Priority::Normal`]. See
+    /// [`Torrent::set_file_priorities`].
+    pub file_priorities: Vec<(usize, Priority)>,
     /// Tracker tiers to use in place of those in the metainfo.
     pub trackers: Option<Vec<Vec<String>>>,
+    /// Web seeds to use in place of those in the metainfo.
+    pub web_seeds: Option<Vec<String>>,
     /// Download pieces in order instead of rarest first. See
     /// [`Torrent::set_sequential`].
     pub sequential: bool,
@@ -176,6 +204,27 @@ pub struct Options {
     pub metadata_only: bool,
 }
 
+impl Options {
+    /// The options of a torrent whose files are stored below
+    /// `download_dir`; everything else is as a torrent is by default.
+    pub fn new(download_dir: impl Into<PathBuf>) -> Self {
+        Options {
+            download_dir: download_dir.into(),
+            peers: Vec::new(),
+            resume: None,
+            file_priorities: Vec::new(),
+            trackers: None,
+            web_seeds: None,
+            sequential: false,
+            edges_first: false,
+            limit_down: 0,
+            limit_up: 0,
+            group: None,
+            metadata_only: false,
+        }
+    }
+}
+
 /// What can be changed about a torrent at any time, including while it is
 /// being checked.
 struct Tuning {
@@ -195,6 +244,7 @@ impl Tuning {
 
 /// How a tracker's last announce went.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TrackerState {
     /// Not contacted: either not yet, or an earlier tracker of the tier answers.
     Idle,
@@ -209,6 +259,7 @@ pub enum TrackerState {
 /// A tracker and how its last announce went, as reported by
 /// [`Torrent::trackers`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct TrackerInfo {
     /// The tracker's announce URL.
     pub url: String,
@@ -251,6 +302,7 @@ impl TrackerInfo {
 
 /// A connected peer, as reported by [`Torrent::peers`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PeerInfo {
     /// The peer's address.
     pub addr: SocketAddr,
@@ -309,6 +361,7 @@ fn file_pieces(meta: &Metainfo, chosen: impl Fn(usize) -> bool) -> Bitfield {
 
 /// What a torrent is doing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum State {
     /// Fetching the metadata of a torrent added by magnet link.
     Metadata,
@@ -324,6 +377,7 @@ pub enum State {
 
 /// A snapshot of a torrent's state and counters, as published through [`Torrent::progress`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Progress {
     /// What the torrent is doing.
     pub state: State,
@@ -352,8 +406,29 @@ pub struct Progress {
     pub peers: usize,
 }
 
+impl Progress {
+    /// Of a torrent in `state` of which nothing else is known yet.
+    pub fn new(state: State) -> Self {
+        Progress {
+            state,
+            error: None,
+            pieces_done: 0,
+            pieces_total: 0,
+            checked: 0,
+            bytes_done: 0,
+            bytes_total: 0,
+            bytes_wanted: 0,
+            bytes_left: 0,
+            downloaded: 0,
+            uploaded: 0,
+            peers: 0,
+        }
+    }
+}
+
 /// Why a torrent could not be added or did not complete.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum Error {
     /// The session already has a torrent with this info-hash.
     #[error("this torrent is already in the session")]
@@ -382,7 +457,7 @@ pub struct Torrent {
 
 pub(crate) enum Source {
     Metainfo(Box<Metainfo>),
-    Magnet(Magnet),
+    Magnet(Box<Magnet>),
 }
 
 impl Torrent {
@@ -443,8 +518,10 @@ impl Torrent {
                             *file.lock().expect("file lock") = Some(bytes);
                             options.peers.extend(peers);
                             // The link may ask for some of the files only.
-                            if options.unwanted_files.is_empty() {
-                                options.unwanted_files = magnet.unwanted(meta.files.len());
+                            if !options.file_priorities.iter().any(|(_, priority)| *priority == Priority::Skip) {
+                                let unwanted = magnet.unwanted(meta.files.len());
+                                options.file_priorities.retain(|(file, _)| !unwanted.contains(file));
+                                options.file_priorities.extend(unwanted.into_iter().map(|file| (file, Priority::Skip)));
                             }
                             if options.metadata_only {
                                 // The peers that gave it are let go with it.
@@ -462,7 +539,10 @@ impl Torrent {
                     }
                 };
                 let result = match meta {
-                    Ok(meta) => {
+                    Ok(mut meta) => {
+                        if let Some(seeds) = options.web_seeds.take() {
+                            meta.web_seeds = seeds;
+                        }
                         progress_tx.send_modify(|p| {
                             p.state = State::Checking;
                             p.pieces_total = meta.pieces.len() as u32;
@@ -527,11 +607,13 @@ impl Torrent {
         }
     }
 
-    /// Chooses which files to download, by the indices of those to leave
-    /// out, and which of the others to fetch first and which last. Takes
-    /// effect at once; data already downloaded is kept. A file named both
-    /// first and last counts as first.
-    pub fn set_file_selection(&self, unwanted: Vec<usize>, high: Vec<usize>, low: Vec<usize>) {
+    /// Chooses which files to download and in what order: the files
+    /// named, by their indices, are left out or fetched before or after
+    /// the rest, and every file that is not named is
+    /// [`Priority::Normal`]. Takes effect at once; data already
+    /// downloaded is kept. Of a file named twice the last counts.
+    pub fn set_file_priorities(&self, priorities: &[(usize, Priority)]) {
+        let (unwanted, high, low) = by_priority(priorities);
         let _ = self.events.try_send(Event::SetFiles { unwanted, high, low });
     }
 
@@ -1034,7 +1116,7 @@ async fn run(
     let (storage, have) = {
         let meta = meta.clone();
         let dir = options.download_dir.clone();
-        let unwanted = options.unwanted_files.clone();
+        let (unwanted, _, _) = by_priority(&options.file_priorities);
         let (cancelled, progress) = (cancel.clone(), progress.clone());
         let turns = session.checks.clone();
         let reserve = session.reserve_space;
@@ -1154,7 +1236,8 @@ async fn run(
     if let Some(kept) = adopted {
         actor.handle(Event::Adopted(kept))?;
     }
-    actor.select(&options.unwanted_files, &options.high_files, &options.low_files);
+    let (unwanted, high, low) = by_priority(&options.file_priorities);
+    actor.select(&unwanted, &high, &low);
     actor.save_resume();
     actor.publish();
 
@@ -2847,6 +2930,7 @@ fn pick_duplicate(active: &HashMap<u32, ActivePiece>, peer_has: &Bitfield, infli
 
 /// A web seed of a torrent and how it is doing.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct WebSeedInfo {
     /// The web seed's address.
     pub url: String,
@@ -2863,6 +2947,7 @@ pub struct WebSeedInfo {
 
 /// What a web seed is doing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum WebSeedState {
     /// Listed beyond the number of web seeds a torrent uses.
     Unused,

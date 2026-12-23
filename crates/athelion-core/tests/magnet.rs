@@ -48,16 +48,27 @@ fn temp_dir(name: &str) -> PathBuf {
 }
 
 async fn session(dht_bootstrap: Option<Vec<String>>) -> Session {
-    let settings = Settings {
-        policy: Policy { allow_private_addresses: true },
-        dht: dht_bootstrap.map(|bootstrap| dht::Config { bootstrap, nodes: Vec::new() }),
-        ..Settings::default()
+    let settings = {
+        let mut it = Settings::default();
+        it.policy = Policy::default().with_private_addresses(true);
+        it.dht = dht_bootstrap.map(|bootstrap| {
+            let mut it = dht::Config::default();
+            it.bootstrap = bootstrap;
+            it.nodes = Vec::new();
+            it
+        });
+        it
     };
     Session::bind("127.0.0.1:0".parse().unwrap(), settings).await.unwrap()
 }
 
 fn options(dir: &Path) -> Options {
-    Options { download_dir: dir.to_path_buf(), peers: Vec::new(), resume: None, ..Options::default() }
+    {
+        let mut it = Options::new(dir.to_path_buf());
+        it.peers = Vec::new();
+        it.resume = None;
+        it
+    }
 }
 
 async fn complete(torrent: &mut Torrent) {
@@ -111,7 +122,11 @@ async fn goes_on_with_the_connection_the_metadata_came_over() {
 
     let leech_session = session(None).await;
     let leech_dir = temp_dir("magnet-kept-leech");
-    let how = Options { peers: vec![through], ..options(&leech_dir) };
+    let how = {
+        let mut it = options(&leech_dir);
+        it.peers = vec![through];
+        it
+    };
     let mut leech = leech_session.add_magnet(magnet(&meta), how).unwrap();
     complete(&mut leech).await;
     assert_eq!(std::fs::read(leech_dir.join("data.bin")).unwrap(), *data);

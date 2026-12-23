@@ -25,6 +25,7 @@ const V2_BLOCK: usize = 16 * 1024;
 
 /// What each piece must hash to.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Pieces {
     /// The SHA-1 of the piece (BEP 3).
     V1(Vec<[u8; 20]>),
@@ -84,6 +85,7 @@ impl Pieces {
 
 /// The contents of a `.torrent` file, validated.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Metainfo {
     /// What the torrent is known by to trackers, the DHT and peers: the
     /// SHA-1 of the raw bencoded `info` dictionary or, for BitTorrent
@@ -130,6 +132,7 @@ pub struct Metainfo {
 
 /// One file of a torrent.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FileEntry {
     /// The path relative to the download directory, the torrent's name included for a multi-file torrent.
     pub path: PathBuf,
@@ -156,6 +159,7 @@ impl FileEntry {
 
 /// Why files could not be kept under the paths asked for.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum PlaceError {
     /// The torrent has no file of this number, or it is padding.
     #[error("the torrent has no file number {0}")]

@@ -16,6 +16,7 @@ const MAX_SOURCES: usize = 4;
 
 /// What a magnet link says about a torrent.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Magnet {
     /// The info-hash the torrent is known by to trackers, the DHT and peers: the SHA-1 info-hash (`urn:btih:`) if
     /// the link has one.
@@ -55,6 +56,7 @@ impl Magnet {
 
 /// Why a text is not a usable magnet link.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum Error {
     /// The text does not start with `magnet:?`.
     #[error("not a magnet link")]

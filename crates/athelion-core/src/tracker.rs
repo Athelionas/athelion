@@ -29,6 +29,7 @@ const DEFAULT_INTERVAL: Duration = Duration::from_secs(1800);
 
 /// The `event` of an announce (BEP 3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Event {
     /// A regular announce at the tracker's interval.
     None,
@@ -63,6 +64,7 @@ pub struct AnnounceRequest {
 
 /// What a tracker answers to an announce.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct AnnounceResponse {
     /// How long to wait before the next regular announce.
     pub interval: Duration,
@@ -77,6 +79,7 @@ pub struct AnnounceResponse {
 
 /// What a tracker says about a torrent's swarm when asked (a "scrape").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Scrape {
     /// Peers with the whole torrent.
     pub seeders: u32,
@@ -105,6 +108,7 @@ pub fn check_url(url: &str) -> Result<(), Error> {
 
 /// Why a tracker request failed.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum Error {
     /// The URL does not parse, has a scheme other than `http`, `https` or `udp`, carries credentials, has no
     /// host or is too long.
@@ -176,9 +180,18 @@ fn cause(error: &reqwest::Error) -> String {
 /// files, which are untrusted: without this restriction a torrent could make
 /// the host send requests to services on its own network.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Policy {
     /// Allow loopback, private, link-local and similar non-public addresses.
     pub allow_private_addresses: bool,
+}
+
+impl Policy {
+    /// The same policy with addresses that are not public allowed or not.
+    pub fn with_private_addresses(mut self, allow: bool) -> Self {
+        self.allow_private_addresses = allow;
+        self
+    }
 }
 
 /// Announces to trackers while enforcing a [`Policy`]. The check is applied

@@ -181,32 +181,36 @@ async fn run(config_path: &Path) -> Result<(), AnyError> {
 
     let (limit_down, limit_up) = db.rate_limits()?;
     let (peer_limit_down, peer_limit_up) = db.peer_rate_limits()?;
-    let settings = Settings {
-        limit_down,
-        limit_up,
-        peer_limit_down,
-        peer_limit_up,
-        encryption: config.peers.encryption.into(),
-        utp: match (config.peers.utp, config.peers.utp_first) {
-            (false, _) => athelion_core::session::UtpMode::Off,
-            (true, false) => athelion_core::session::UtpMode::Fallback,
-            (true, true) => athelion_core::session::UtpMode::First,
-        },
-        max_connections: config.peers.max_connections,
-        also_listen: config.peers.also_listen,
-        reserve_space: config.reserve_space,
-        anonymous: config.peers.anonymous,
-        local_discovery: config.peers.local_discovery,
-        local_discovery_interfaces: config.peers.local_discovery_interfaces.clone(),
-        port_mapping: config.peers.port_mapping.then(athelion_core::session::PortMapping::default),
-        banned: db.banned()?,
-        // A range that no longer parses is left out, not fatal.
-        banned_ranges: db.banned_ranges()?.iter().filter_map(|range| range.parse().ok()).collect(),
-        policy: Policy { allow_private_addresses: config.trackers.allow_private_addresses },
-        dht: match config.dht.enabled {
-            true => Some(dht::Config { bootstrap: config.dht.bootstrap.clone(), nodes: db.dht_nodes()? }),
-            false => None,
-        },
+    let mut settings = Settings::default();
+    settings.limit_down = limit_down;
+    settings.limit_up = limit_up;
+    settings.peer_limit_down = peer_limit_down;
+    settings.peer_limit_up = peer_limit_up;
+    settings.encryption = config.peers.encryption.into();
+    settings.utp = match (config.peers.utp, config.peers.utp_first) {
+        (false, _) => athelion_core::session::UtpMode::Off,
+        (true, false) => athelion_core::session::UtpMode::Fallback,
+        (true, true) => athelion_core::session::UtpMode::First,
+    };
+    settings.max_connections = config.peers.max_connections;
+    settings.also_listen = config.peers.also_listen;
+    settings.reserve_space = config.reserve_space;
+    settings.anonymous = config.peers.anonymous;
+    settings.local_discovery = config.peers.local_discovery;
+    settings.local_discovery_interfaces = config.peers.local_discovery_interfaces.clone();
+    settings.port_mapping = config.peers.port_mapping.then(athelion_core::session::PortMapping::default);
+    settings.banned = db.banned()?;
+    // A range that no longer parses is left out, not fatal.
+    settings.banned_ranges = db.banned_ranges()?.iter().filter_map(|range| range.parse().ok()).collect();
+    settings.policy = Policy::default().with_private_addresses(config.trackers.allow_private_addresses);
+    settings.dht = match config.dht.enabled {
+        true => Some({
+            let mut it = dht::Config::default();
+            it.bootstrap = config.dht.bootstrap.clone();
+            it.nodes = db.dht_nodes()?;
+            it
+        }),
+        false => None,
     };
     let session = match Session::bind(config.peers.listen, settings.clone()).await {
         Ok(session) => session,

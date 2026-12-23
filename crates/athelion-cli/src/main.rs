@@ -66,13 +66,14 @@ fn main() -> ExitCode {
     let result = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["info", path] => info(path, as_v2),
         ["download", path, dir, ref peers @ ..] => {
-            let settings = Settings {
-                policy: Policy { allow_private_addresses: allow_private },
-                dht: use_dht.then(dht::Config::default),
-                local_discovery,
-                port_mapping: port_mapping.then(athelion_core::session::PortMapping::default),
-                utp,
-                ..Settings::default()
+            let settings = {
+                let mut it = Settings::default();
+                it.policy = Policy::default().with_private_addresses(allow_private);
+                it.dht = use_dht.then(dht::Config::default);
+                it.local_discovery = local_discovery;
+                it.port_mapping = port_mapping.then(athelion_core::session::PortMapping::default);
+                it.utp = utp;
+                it
             };
             download(path, dir, peers, settings, listen, as_v2, keep_resume)
         }
@@ -211,7 +212,12 @@ async fn download(path: &str, dir: &str, peers: &[&str], settings: Settings, lis
     // is not hashed again from the start.
     let kept = if keep_resume { Kept::place(&info_hash, Path::new(dir)) } else { None };
     let resume = kept.as_ref().and_then(Kept::read);
-    let options = Options { download_dir: dir.into(), peers, resume, ..Options::default() };
+    let options = {
+        let mut it = Options::new(dir);
+        it.peers = peers;
+        it.resume = resume;
+        it
+    };
     let session = Session::bind(listen, settings).await?;
     let torrent = match (magnet, meta) {
         (Some(magnet), _) => {
@@ -271,6 +277,8 @@ async fn download(path: &str, dir: &str, peers: &[&str], settings: Settings, lis
                         p.uploaded,
                         p.peers,
                     ),
+                    // A state of a later version of the library.
+                    other => println!("{other:?}"),
                 }
                 previous = (p.bytes_done, p.uploaded);
             }

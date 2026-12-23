@@ -53,6 +53,7 @@ pub const DEFAULT_MAX_CONNECTIONS: usize = 500;
 /// How uTP, the transport over UDP that yields to other traffic, is used.
 /// It runs on the UDP port with the same number as the TCP port.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum UtpMode {
     /// Not spoken at all.
     Off,
@@ -66,6 +67,7 @@ pub enum UtpMode {
 
 /// What a session is started with. Most of it can be changed later through the methods of [`Session`].
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct Settings {
     /// Which addresses may be contacted. It applies to trackers and to
     /// peers learned from trackers, other peers and the DHT.
@@ -123,6 +125,7 @@ pub struct Settings {
 
 /// How a port mapping is asked for.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PortMapping {
     /// The router's NAT-PMP address; the default gateway if not given.
     /// With an address given, UPnP is not tried.
@@ -268,6 +271,7 @@ impl std::str::FromStr for Network {
 
 /// A banned address.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Ban {
     /// The address banned.
     pub address: IpAddr,
@@ -758,7 +762,7 @@ impl Session {
     /// Adds a torrent by magnet link. Its metadata is fetched from peers
     /// first; see [`Torrent::torrent_file`].
     pub fn add_magnet(&self, magnet: Magnet, options: Options) -> Result<Torrent, Error> {
-        self.start(magnet.info_hash, None, Source::Magnet(magnet), options)
+        self.start(magnet.info_hash, None, Source::Magnet(Box::new(magnet)), options)
     }
 
     /// `also` is the torrent's second swarm, taken at once unless another

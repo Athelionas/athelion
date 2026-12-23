@@ -35,7 +35,7 @@
 //! # async fn run() -> Result<(), Box<dyn std::error::Error>> {
 //! let meta = Metainfo::from_bytes(&std::fs::read("mock.torrent")?)?;
 //! let session = Session::bind("0.0.0.0:6881".parse()?, Settings::default()).await?;
-//! let mut torrent = session.add(meta, Options { download_dir: "downloads".into(), ..Options::default() })?;
+//! let mut torrent = session.add(meta, Options::new("downloads"))?;
 //! torrent.wait_complete().await?;
 //! torrent.stop().await;
 //! # Ok(())

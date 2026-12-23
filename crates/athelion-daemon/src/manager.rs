@@ -15,7 +15,7 @@ use athelion_core::metainfo::{self, Metainfo};
 use athelion_core::resume;
 use athelion_core::session::{Network, Session};
 use athelion_core::storage;
-use athelion_core::torrent::{Options, PeerInfo, Progress, State, Torrent, TrackerInfo, TrackerState, WebSeedState, wanted_pieces};
+use athelion_core::torrent::{Options, PeerInfo, Priority, Progress, State, Torrent, TrackerInfo, TrackerState, WebSeedState, wanted_pieces};
 use athelion_core::tracker;
 use serde::{Deserialize, Serialize};
 use tokio::task::{JoinSet, spawn_blocking};
@@ -683,20 +683,10 @@ impl Entry {
         let have = have.unwrap_or_else(|| Bitfield::new(pieces_total));
         let (pieces_done, bytes_done) = (have.count_ones(), have.ones().map(|i| u64::from(meta.piece_len(i))).sum());
         let (bytes_wanted, bytes_left) = selection_sizes(&meta, &record.unwanted, &have);
-        let last = Progress {
-            state: State::Checking,
-            error: None,
-            pieces_done,
-            pieces_total,
-            checked: 0,
-            bytes_done,
-            bytes_total: meta.total_length,
-            bytes_wanted,
-            bytes_left,
-            downloaded: 0,
-            uploaded: 0,
-            peers: 0,
-        };
+        let mut last = Progress::new(State::Checking);
+        (last.pieces_done, last.pieces_total) = (pieces_done, pieces_total);
+        (last.bytes_done, last.bytes_total) = (bytes_done, meta.total_length);
+        (last.bytes_wanted, last.bytes_left) = (bytes_wanted, bytes_left);
         Entry {
             id: meta.info_hash,
             meta: Some(Arc::new(meta)),
@@ -727,20 +717,7 @@ impl Entry {
     }
 
     fn from_magnet(magnet: Magnet, record: TorrentRecord) -> Self {
-        let last = Progress {
-            state: State::Metadata,
-            error: None,
-            pieces_done: 0,
-            pieces_total: 0,
-            checked: 0,
-            bytes_done: 0,
-            bytes_total: 0,
-            bytes_wanted: 0,
-            bytes_left: 0,
-            downloaded: 0,
-            uploaded: 0,
-            peers: 0,
-        };
+        let last = Progress::new(State::Metadata);
         Entry {
             id: magnet.info_hash,
             meta: None,
@@ -860,34 +837,22 @@ impl Entry {
         if self.record.moving_to.is_some() {
             return;
         }
-        let options = Options {
-            download_dir: self.record.download_dir.clone(),
-            // The peers a link named are tried whenever it starts, also
-            // once its metadata is there; they are not kept over a restart
-            // of the daemon.
-            peers: self.magnet.as_ref().map(|magnet| magnet.peers.clone()).unwrap_or_default(),
-            resume: self.resume.clone(),
-            unwanted_files: self.record.unwanted.clone(),
-            high_files: self.record.high.clone(),
-            trackers: self.record.trackers.clone(),
-            sequential: self.record.sequential,
-            edges_first: self.record.edges_first,
-            low_files: self.record.low.clone(),
-            limit_down: self.record.limit_down,
-            limit_up: self.record.limit_up,
-            group: self.group.clone(),
-            metadata_only,
-        };
+        let mut options = Options::new(&self.record.download_dir);
+        // The peers a link named are tried whenever it starts, also
+        // once its metadata is there; they are not kept over a restart
+        // of the daemon.
+        options.peers = self.magnet.as_ref().map(|magnet| magnet.peers.clone()).unwrap_or_default();
+        options.resume = self.resume.clone();
+        options.file_priorities = priorities(&self.record.unwanted, &self.record.high, &self.record.low);
+        options.trackers = self.record.trackers.clone();
+        // Web seeds set by hand take the place of the torrent's own.
+        options.web_seeds = self.record.web_seeds.clone();
+        (options.sequential, options.edges_first) = (self.record.sequential, self.record.edges_first);
+        (options.limit_down, options.limit_up) = (self.record.limit_down, self.record.limit_up);
+        options.group = self.group.clone();
+        options.metadata_only = metadata_only;
         let started = match (&self.meta, &self.magnet) {
-            // Web seeds set by hand take the place of the torrent's own.
-            (Some(meta), _) => match &self.record.web_seeds {
-                Some(seeds) => {
-                    let mut changed = (**meta).clone();
-                    changed.web_seeds = seeds.clone();
-                    session.add(changed, options)
-                }
-                None => session.add((**meta).clone(), options),
-            },
+            (Some(meta), _) => session.add((**meta).clone(), options),
             (None, Some(magnet)) => {
                 // Trackers edited since the link was added replace its own.
                 let mut magnet = magnet.clone();
@@ -992,6 +957,8 @@ impl Entry {
             (_, _, State::Checking) => "checking",
             (_, _, State::Downloading) => "downloading",
             (_, _, State::Seeding) => "seeding",
+            // A state of a later version of the library.
+            _ => "checking",
         };
         let failed_to_start = self.handle.is_none() && !self.record.paused && !self.moving && !self.restarting && !self.queued;
         let (uploaded, downloaded) = self.totals();
@@ -1970,7 +1937,7 @@ impl Manager {
             entry.record.high = high.clone();
             entry.record.low = low.clone();
             match &entry.handle {
-                Some(handle) => handle.set_file_selection(unwanted, high, low),
+                Some(handle) => handle.set_file_priorities(&priorities(&unwanted, &high, &low)),
                 // Not running: show the new totals already.
                 None => {
                     let have = entry.resume.as_deref().and_then(|b| resume::pieces(b, meta.pieces.len() as u32));
@@ -2039,6 +2006,7 @@ impl Manager {
                     TrackerState::Announcing => "announcing",
                     TrackerState::Working => "working",
                     TrackerState::Failed => "failed",
+                    _ => "idle",
                 },
                 error: info.error,
                 peers: info.peers,
@@ -2101,6 +2069,7 @@ impl Manager {
                     WebSeedState::Failing => "failing",
                     WebSeedState::Resting => "resting",
                     WebSeedState::Dropped => "dropped",
+                    _ => "idle",
                 },
                 pieces: seed.pieces,
                 bytes: seed.bytes,
@@ -2850,6 +2819,13 @@ fn file_views(meta: &Metainfo, record: &TorrentRecord, resume: Option<&[u8]>) ->
         FileView { index, path: file.path.clone(), size: file.length, done, wanted, high, low }
     });
     files.collect()
+}
+
+/// The files of a record that are not downloaded as the others are, as
+/// the library takes them. A file named both first and last counts as first.
+fn priorities(unwanted: &[usize], high: &[usize], low: &[usize]) -> Vec<(usize, Priority)> {
+    let of = |files: &[usize], priority| files.iter().map(move |file| (*file, priority)).collect::<Vec<_>>();
+    [of(low, Priority::Low), of(high, Priority::High), of(unwanted, Priority::Skip)].concat()
 }
 
 pub(crate) fn unix_now() -> u64 {

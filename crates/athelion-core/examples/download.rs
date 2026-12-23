@@ -17,7 +17,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // One session serves any number of torrents on one port.
     let session = Session::bind("0.0.0.0:6881".parse()?, Settings::default()).await?;
-    let options = Options { download_dir: dir.into(), ..Options::default() };
+    let options = Options::new(dir);
     let torrent = if source.starts_with("magnet:") {
         session.add_magnet(Magnet::parse(&source)?, options)?
     } else {
@@ -35,6 +35,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             State::Downloading => println!("{} of {} pieces, {} peers", now.pieces_done, now.pieces_total, now.peers),
             State::Seeding => break,
             State::Error => return Err(now.error.unwrap_or_default().into()),
+            // A state of a later version of the library.
+            other => println!("{other:?}"),
         }
     }
     println!("complete");

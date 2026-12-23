@@ -12,7 +12,7 @@ use athelion_core::metainfo::Metainfo;
 use athelion_core::mse::Encryption;
 use athelion_core::session::Session;
 use athelion_core::session::{Settings, UtpMode};
-use athelion_core::torrent::{Options, State, Torrent, TrackerState};
+use athelion_core::torrent::{Options, Priority, State, Torrent, TrackerState};
 use athelion_core::tracker::Policy;
 use athelion_core::wire::{self, Block, HANDSHAKE_LEN, Handshake, Message};
 use sha1::{Digest, Sha1};
@@ -159,7 +159,14 @@ fn start(session: &Session, meta: &Metainfo, dir: &Path, peers: Vec<SocketAddr>)
 }
 
 fn resume(session: &Session, meta: &Metainfo, dir: &Path, peers: Vec<SocketAddr>, resume: Option<Vec<u8>>) -> Torrent {
-    session.add(meta.clone(), Options { download_dir: dir.to_path_buf(), peers, resume, ..Options::default() }).unwrap()
+    session
+        .add(meta.clone(), {
+            let mut it = Options::new(dir.to_path_buf());
+            it.peers = peers;
+            it.resume = resume;
+            it
+        })
+        .unwrap()
 }
 
 async fn complete(torrent: &mut Torrent) {
@@ -196,7 +203,11 @@ fn temp_dir(name: &str) -> PathBuf {
 }
 
 async fn local_session() -> Session {
-    let settings = Settings { policy: Policy { allow_private_addresses: true }, ..Settings::default() };
+    let settings = {
+        let mut it = Settings::default();
+        it.policy = Policy::default().with_private_addresses(true);
+        it
+    };
     Session::bind("127.0.0.1:0".parse().unwrap(), settings).await.unwrap()
 }
 
@@ -218,7 +229,12 @@ async fn downloads_from_a_tracker_swarm_and_resumes() {
 
     // Fresh download; the first block arrives corrupted and must be re-fetched.
     let mut torrent = start(&session, &meta, &dir, Vec::new());
-    let again = Options { download_dir: dir.clone(), peers: Vec::new(), resume: None, ..Options::default() };
+    let again = {
+        let mut it = Options::new(dir.clone());
+        it.peers = Vec::new();
+        it.resume = None;
+        it
+    };
     assert!(session.add(meta.clone(), again).is_err(), "duplicate");
     complete(&mut torrent).await;
     assert!(!corrupt.load(Ordering::SeqCst), "the corrupted block was served");
@@ -405,7 +421,13 @@ async fn downloads_only_the_selected_files() {
     // Without the third file (`b.bin`) only the pieces of `a.bin` are
     // fetched: four pieces, the last of them shared with `b.bin`.
     let leech_session = local_session().await;
-    let options = Options { download_dir: leech_dir.clone(), peers: vec![seed_addr], resume: None, unwanted_files: vec![2], ..Options::default() };
+    let options = {
+        let mut it = Options::new(leech_dir.clone());
+        it.peers = vec![seed_addr];
+        it.resume = None;
+        it.file_priorities = vec![(2, Priority::Skip)];
+        it
+    };
     let mut leech = leech_session.add(meta.clone(), options).unwrap();
     complete(&mut leech).await;
     let progress = leech.progress().borrow().clone();
@@ -428,7 +450,7 @@ async fn downloads_only_the_selected_files() {
     assert_eq!(uploaded.borrow().uploaded, 4 * PIECE_LENGTH as u64);
 
     // Selecting everything resumes the download from the remembered seed.
-    leech.set_file_selection(Vec::new(), Vec::new(), Vec::new());
+    leech.set_file_priorities(&[]);
     let mut watching = leech.progress();
     watching.wait_for(|p| p.state == State::Downloading).await.unwrap();
     complete(&mut leech).await;
@@ -484,7 +506,12 @@ async fn rate_limits_slow_transfers_down() {
     let group = athelion_core::RateGroup::new(100_000, 0);
     let dir = temp_dir("rate_limits-group");
     let started = std::time::Instant::now();
-    let options = Options { download_dir: dir.clone(), peers: vec![seed_addr], group: Some(group.clone()), ..Options::default() };
+    let options = {
+        let mut it = Options::new(dir.clone());
+        it.peers = vec![seed_addr];
+        it.group = Some(group.clone());
+        it
+    };
     let mut leech = unlimited.add(meta.clone(), options).unwrap();
     complete(&mut leech).await;
     let elapsed = started.elapsed();
@@ -494,7 +521,12 @@ async fn rate_limits_slow_transfers_down() {
     group.set_limits(20_000, 0);
     assert_eq!(group.limits(), (20_000, 0));
     let started = std::time::Instant::now();
-    let options = Options { download_dir: dir.clone(), peers: vec![seed_addr], group: Some(group), ..Options::default() };
+    let options = {
+        let mut it = Options::new(dir.clone());
+        it.peers = vec![seed_addr];
+        it.group = Some(group);
+        it
+    };
     let mut leech = unlimited.add(meta.clone(), options).unwrap();
     let mut watching = leech.progress();
     watching.wait_for(|p| p.pieces_done >= 1).await.unwrap();
@@ -505,7 +537,12 @@ async fn rate_limits_slow_transfers_down() {
     std::fs::remove_dir_all(&dir).unwrap();
 
     seed_session.set_rate_limits(0, 0);
-    let settings = Settings { policy: Policy { allow_private_addresses: true }, limit_down: 100_000, ..Settings::default() };
+    let settings = {
+        let mut it = Settings::default();
+        it.policy = Policy::default().with_private_addresses(true);
+        it.limit_down = 100_000;
+        it
+    };
     let limited = Session::bind("127.0.0.1:0".parse().unwrap(), settings).await.unwrap();
     let elapsed = timed(&limited, "rate_limits-down").await;
     assert!(elapsed > Duration::from_millis(1500) && elapsed < Duration::from_secs(8), "download limit: {elapsed:?}");
@@ -532,7 +569,12 @@ async fn fetches_high_priority_files_first() {
     // `b.bin` is the third file and occupies pieces 3 to 9; pieces 0 to 2
     // belong to `a.bin` alone and must come last.
     let leech_session = local_session().await;
-    let options = Options { download_dir: leech_dir.clone(), peers: vec![seed_addr], high_files: vec![2], ..Options::default() };
+    let options = {
+        let mut it = Options::new(leech_dir.clone());
+        it.peers = vec![seed_addr];
+        it.file_priorities = vec![(2, Priority::High)];
+        it
+    };
     let mut leech = leech_session.add(meta.clone(), options).unwrap();
     let mut watching = leech.progress();
     watching.wait_for(|p| p.pieces_done >= 2).await.unwrap();
@@ -577,8 +619,14 @@ async fn fetches_the_edges_of_files_first_and_low_priority_files_last() {
     // and no edge of anything. In order, because otherwise the pieces a
     // choking peer allows are taken as they come, ahead of everything.
     let leech_session = local_session().await;
-    let options =
-        Options { download_dir: leech_dir.clone(), peers: vec![seed_addr], low_files: vec![2], edges_first: true, sequential: true, ..Options::default() };
+    let options = {
+        let mut it = Options::new(leech_dir.clone());
+        it.peers = vec![seed_addr];
+        it.file_priorities = vec![(2, Priority::Low)];
+        it.edges_first = true;
+        it.sequential = true;
+        it
+    };
     let mut leech = leech_session.add(meta.clone(), options).unwrap();
     let mut watching = leech.progress();
     watching.wait_for(|p| p.pieces_done >= 2).await.unwrap();
@@ -619,7 +667,13 @@ async fn downloads_in_order_within_its_own_limit() {
 
     // The session is unlimited; only the torrent's own limit slows it down.
     let leech_session = local_session().await;
-    let options = Options { download_dir: leech_dir.clone(), peers: vec![seed_addr], sequential: true, limit_down: 60_000, ..Options::default() };
+    let options = {
+        let mut it = Options::new(leech_dir.clone());
+        it.peers = vec![seed_addr];
+        it.sequential = true;
+        it.limit_down = 60_000;
+        it
+    };
     let mut leech = leech_session.add(meta.clone(), options).unwrap();
     let mut watching = leech.progress();
     watching.wait_for(|p| p.pieces_done >= 3).await.unwrap();
@@ -689,7 +743,11 @@ async fn reaches_over_utp_a_peer_that_closes_tcp_connections() {
     let data = payload();
     let meta = Metainfo::from_bytes(&build_torrent(&data, None)).unwrap();
     let seed_dir = temp_dir("utp-alone-seed");
-    let open = || Settings { policy: Policy { allow_private_addresses: true }, ..Settings::default() };
+    let open = || {
+        let mut it = Settings::default();
+        it.policy = Policy::default().with_private_addresses(true);
+        it
+    };
     let (seed_session, seed) = seeding_session(&seed_dir, &data, &meta, open()).await;
     let seed_udp: SocketAddr = ([127, 0, 0, 1], seed_session.port()).into();
 
@@ -729,7 +787,13 @@ async fn reaches_over_utp_a_peer_that_closes_tcp_connections() {
     let mut dirs = vec![seed_dir];
     for encryption in [Encryption::Prefer, Encryption::Require, Encryption::Allow] {
         let before = taken.load(Ordering::Relaxed);
-        let session = Session::bind("127.0.0.1:0".parse().unwrap(), Settings { encryption, ..open() }).await.unwrap();
+        let session = Session::bind("127.0.0.1:0".parse().unwrap(), {
+            let mut it = open();
+            it.encryption = encryption;
+            it
+        })
+        .await
+        .unwrap();
         let dir = temp_dir(&format!("utp-alone-leech-{encryption:?}"));
         let mut leech = start(&session, &meta, &dir, vec![peer]);
         tokio::time::timeout(Duration::from_secs(20), complete(&mut leech)).await.unwrap_or_else(|_| panic!("no download with {encryption:?}"));
@@ -752,7 +816,12 @@ async fn downloads_over_utp_and_falls_back_to_tcp() {
     std::fs::write(seed_dir.join("pack/a.bin"), &data[..FIRST_FILE]).unwrap();
     std::fs::write(seed_dir.join("pack/b.bin"), &data[FIRST_FILE..]).unwrap();
     let session_with = async |utp| {
-        let settings = Settings { policy: Policy { allow_private_addresses: true }, utp, ..Settings::default() };
+        let settings = {
+            let mut it = Settings::default();
+            it.policy = Policy::default().with_private_addresses(true);
+            it.utp = utp;
+            it
+        };
         Session::bind("127.0.0.1:0".parse().unwrap(), settings).await.unwrap()
     };
     let mut dirs = vec![seed_dir.clone()];
@@ -793,7 +862,12 @@ async fn encrypts_connections_and_can_insist_on_it() {
     std::fs::write(seed_dir.join("pack/a.bin"), &data[..FIRST_FILE]).unwrap();
     std::fs::write(seed_dir.join("pack/b.bin"), &data[FIRST_FILE..]).unwrap();
     let session_with = async |encryption| {
-        let settings = Settings { policy: Policy { allow_private_addresses: true }, encryption, ..Settings::default() };
+        let settings = {
+            let mut it = Settings::default();
+            it.policy = Policy::default().with_private_addresses(true);
+            it.encryption = encryption;
+            it
+        };
         Session::bind("127.0.0.1:0".parse().unwrap(), settings).await.unwrap()
     };
     let seed_session = session_with(Encryption::Require).await;
@@ -999,7 +1073,12 @@ async fn skips_blocks_a_peer_cancelled() {
     let dir = temp_dir("skips_blocks_a_peer_cancelled");
     // One block a second leaves requests waiting in the queue.
     let block = 16 * 1024;
-    let settings = Settings { policy: Policy { allow_private_addresses: true }, limit_up: block as u64, ..Settings::default() };
+    let settings = {
+        let mut it = Settings::default();
+        it.policy = Policy::default().with_private_addresses(true);
+        it.limit_up = block as u64;
+        it
+    };
     let (session, _seed) = seeding_session(&dir, &data, &meta, settings).await;
     let seed: SocketAddr = ([127, 0, 0, 1], session.port()).into();
 
@@ -1032,7 +1111,11 @@ async fn listens_on_both_address_families() {
     std::fs::create_dir_all(dir.join("pack")).unwrap();
     std::fs::write(dir.join("pack/a.bin"), &data[..FIRST_FILE]).unwrap();
     std::fs::write(dir.join("pack/b.bin"), &data[FIRST_FILE..]).unwrap();
-    let settings = Settings { policy: Policy { allow_private_addresses: true }, ..Settings::default() };
+    let settings = {
+        let mut it = Settings::default();
+        it.policy = Policy::default().with_private_addresses(true);
+        it
+    };
     let Ok(session) = Session::bind("[::]:0".parse().unwrap(), settings).await else {
         eprintln!("skipped: this host has no IPv6");
         std::fs::remove_dir_all(dir).unwrap();
@@ -1089,12 +1172,24 @@ async fn calls_on_a_peer_named_by_hand() {
 async fn listens_on_one_address_of_each_kind() {
     let data = payload();
     let meta = Metainfo::from_bytes(&build_torrent(&data, None)).unwrap();
-    let private = || Settings { policy: Policy { allow_private_addresses: true }, ..Settings::default() };
-    let same_kind = Settings { also_listen: Some("127.0.0.2".parse().unwrap()), ..private() };
+    let private = || {
+        let mut it = Settings::default();
+        it.policy = Policy::default().with_private_addresses(true);
+        it
+    };
+    let same_kind = {
+        let mut it = private();
+        it.also_listen = Some("127.0.0.2".parse().unwrap());
+        it
+    };
     let refused = Session::bind("127.0.0.1:0".parse().unwrap(), same_kind).await;
     assert!(refused.is_err_and(|error| error.kind() == std::io::ErrorKind::InvalidInput));
 
-    let both = Settings { also_listen: Some(std::net::Ipv6Addr::LOCALHOST.into()), ..private() };
+    let both = {
+        let mut it = private();
+        it.also_listen = Some(std::net::Ipv6Addr::LOCALHOST.into());
+        it
+    };
     let Ok(session) = Session::bind("127.0.0.1:0".parse().unwrap(), both).await else {
         eprintln!("skipped: this host has no IPv6");
         return;
@@ -1123,7 +1218,11 @@ async fn finds_peers_on_the_local_network() {
     let data = payload();
     let meta = Metainfo::from_bytes(&build_torrent(&data, None)).unwrap();
     let seed_dir = temp_dir("local-seed");
-    let settings = || Settings { local_discovery: true, ..Settings::default() };
+    let settings = || {
+        let mut it = Settings::default();
+        it.local_discovery = true;
+        it
+    };
     std::fs::create_dir_all(seed_dir.join("pack")).unwrap();
     std::fs::write(seed_dir.join("pack/a.bin"), &data[..FIRST_FILE]).unwrap();
     std::fs::write(seed_dir.join("pack/b.bin"), &data[FIRST_FILE..]).unwrap();
@@ -1159,7 +1258,7 @@ async fn finds_peers_on_the_local_network() {
     let link = athelion_core::magnet::Magnet::parse(&format!("magnet:?xt=urn:btih:{hex}")).unwrap();
     let link_session = Session::bind("0.0.0.0:0".parse().unwrap(), settings()).await.unwrap();
     let link_dir = temp_dir("local-link");
-    let mut by_link = link_session.add_magnet(link, Options { download_dir: link_dir.clone(), ..Options::default() }).unwrap();
+    let mut by_link = link_session.add_magnet(link, Options::new(link_dir.clone())).unwrap();
     tokio::time::timeout(Duration::from_secs(15), complete(&mut by_link)).await.expect("the link finds a peer on the local network");
     assert_eq!(std::fs::read(link_dir.join("pack/a.bin")).unwrap(), data[..FIRST_FILE]);
     drop(by_link);
@@ -1186,7 +1285,12 @@ async fn voids_requests_when_it_chokes_a_peer() {
     let dir = temp_dir("voids_requests_when_it_chokes_a_peer");
     // One block a second leaves requests waiting in the queue.
     let block = 16 * 1024;
-    let settings = Settings { policy: Policy { allow_private_addresses: true }, limit_up: block as u64, ..Settings::default() };
+    let settings = {
+        let mut it = Settings::default();
+        it.policy = Policy::default().with_private_addresses(true);
+        it.limit_up = block as u64;
+        it
+    };
     let (session, _seed) = seeding_session(&dir, &data, &meta, settings).await;
     let seed: SocketAddr = ([127, 0, 0, 1], session.port()).into();
     let at = |index, begin| wire::Block { index, begin, length: block };
@@ -1296,7 +1400,13 @@ async fn a_seed_calls_on_peers_that_may_want_it() {
     std::fs::write(dir.join("pack/a.bin"), &data[..FIRST_FILE]).unwrap();
     std::fs::write(dir.join("pack/b.bin"), &data[FIRST_FILE..]).unwrap();
     // The stand-ins speak in the clear, so it is not to try otherwise first.
-    let settings = Settings { policy: Policy { allow_private_addresses: true }, encryption: Encryption::Allow, utp: UtpMode::Off, ..Settings::default() };
+    let settings = {
+        let mut it = Settings::default();
+        it.policy = Policy::default().with_private_addresses(true);
+        it.encryption = Encryption::Allow;
+        it.utp = UtpMode::Off;
+        it
+    };
     let session = Session::bind("127.0.0.1:0".parse().unwrap(), settings).await.unwrap();
     let mut seed = start(&session, &meta, &dir, vec![full_at, wanting_at]);
     complete(&mut seed).await;
@@ -1364,7 +1474,11 @@ async fn keeps_its_upload_slots_for_the_peers_that_use_them() {
     let data = payload();
     let meta = Metainfo::from_bytes(&build_torrent(&data, None)).unwrap();
     let dir = temp_dir("keeps_its_upload_slots_for_the_peers_that_use_them");
-    let settings = Settings { policy: Policy { allow_private_addresses: true }, ..Settings::default() };
+    let settings = {
+        let mut it = Settings::default();
+        it.policy = Policy::default().with_private_addresses(true);
+        it
+    };
     let (session, _seed) = seeding_session(&dir, &data, &meta, settings).await;
     let seed: SocketAddr = ([127, 0, 0, 1], session.port()).into();
 
@@ -1436,7 +1550,12 @@ async fn limits_connections_across_the_session() {
     let data = payload();
     let meta = Metainfo::from_bytes(&build_torrent(&data, None)).unwrap();
     let dir = temp_dir("limits_connections_across_the_session");
-    let settings = Settings { policy: Policy { allow_private_addresses: true }, max_connections: 1, ..Settings::default() };
+    let settings = {
+        let mut it = Settings::default();
+        it.policy = Policy::default().with_private_addresses(true);
+        it.max_connections = 1;
+        it
+    };
     let (session, _seed) = seeding_session(&dir, &data, &meta, settings).await;
     let seed: SocketAddr = ([127, 0, 0, 1], session.port()).into();
 
@@ -1464,7 +1583,12 @@ async fn shares_connections_between_torrents() {
     let data = payload();
     let meta = Metainfo::from_bytes(&build_torrent(&data, None)).unwrap();
     let dir = temp_dir("shares_connections-first");
-    let settings = Settings { policy: Policy { allow_private_addresses: true }, max_connections: 4, ..Settings::default() };
+    let settings = {
+        let mut it = Settings::default();
+        it.policy = Policy::default().with_private_addresses(true);
+        it.max_connections = 4;
+        it
+    };
     let (session, first) = seeding_session(&dir, &data, &meta, settings).await;
     let seed: SocketAddr = ([127, 0, 0, 1], session.port()).into();
 
@@ -1492,7 +1616,11 @@ async fn shares_connections_between_torrents() {
     let other_meta = Metainfo::from_bytes(&build_torrent(&other, None)).unwrap();
     assert_ne!(other_meta.info_hash, meta.info_hash);
     let other_dir = temp_dir("shares_connections-other-seed");
-    let open = Settings { policy: Policy { allow_private_addresses: true }, ..Settings::default() };
+    let open = {
+        let mut it = Settings::default();
+        it.policy = Policy::default().with_private_addresses(true);
+        it
+    };
     let (other_session, _other_seed) = seeding_session(&other_dir, &other, &other_meta, open).await;
     let second_dir = temp_dir("shares_connections-second");
     let mut second = start(&session, &other_meta, &second_dir, vec![([127, 0, 0, 1], other_session.port()).into()]);
@@ -1516,7 +1644,12 @@ async fn makes_room_for_peers_of_a_torrent_that_only_seeds() {
     let data = payload();
     let meta = Metainfo::from_bytes(&build_torrent(&data, None)).unwrap();
     let dir = temp_dir("makes_room-first");
-    let settings = Settings { policy: Policy { allow_private_addresses: true }, max_connections: 4, ..Settings::default() };
+    let settings = {
+        let mut it = Settings::default();
+        it.policy = Policy::default().with_private_addresses(true);
+        it.max_connections = 4;
+        it
+    };
     let (session, first) = seeding_session(&dir, &data, &meta, settings).await;
     let seed: SocketAddr = ([127, 0, 0, 1], session.port()).into();
     // A second torrent seeded by the same session.
@@ -1582,7 +1715,11 @@ async fn bans_and_readmits_an_address_on_request() {
     let data = payload();
     let meta = Metainfo::from_bytes(&build_torrent(&data, None)).unwrap();
     let dir = temp_dir("bans_and_readmits_an_address_on_request");
-    let settings = Settings { policy: Policy { allow_private_addresses: true }, ..Settings::default() };
+    let settings = {
+        let mut it = Settings::default();
+        it.policy = Policy::default().with_private_addresses(true);
+        it
+    };
     let (session, _seed) = seeding_session(&dir, &data, &meta, settings).await;
     let seed: SocketAddr = ([127, 0, 0, 1], session.port()).into();
 
@@ -1795,8 +1932,16 @@ async fn announces_the_port_a_router_maps() {
         }
     });
 
-    let settings =
-        Settings { policy: Policy { allow_private_addresses: true }, port_mapping: Some(PortMapping { gateway: Some(gateway) }), ..Settings::default() };
+    let settings = {
+        let mut it = Settings::default();
+        it.policy = Policy::default().with_private_addresses(true);
+        it.port_mapping = Some({
+            let mut it = PortMapping::default();
+            it.gateway = Some(gateway);
+            it
+        });
+        it
+    };
     let session = Session::bind("127.0.0.1:0".parse().unwrap(), settings).await.unwrap();
     for _ in 0..500 {
         if session.mapped_port().is_some() {
@@ -1865,7 +2010,11 @@ async fn remembers_where_a_seed_that_connected_to_us_listens() {
     // The selected files come from a peer that cannot be called back.
     let session = local_session().await;
     let leech_addr: SocketAddr = ([127, 0, 0, 1], session.port()).into();
-    let options = Options { download_dir: dir.clone(), unwanted_files: vec![2], ..Options::default() };
+    let options = {
+        let mut it = Options::new(dir.clone());
+        it.file_priorities = vec![(2, Priority::Skip)];
+        it
+    };
     let mut leech = session.add(meta.clone(), options).unwrap();
     // Connections are taken once the files on disk have been looked at.
     leech.progress().wait_for(|progress| progress.state == State::Downloading).await.unwrap();
@@ -1880,7 +2029,7 @@ async fn remembers_where_a_seed_that_connected_to_us_listens() {
     assert!(leech.peers().await.is_empty());
 
     // Wanting the rest, the downloader calls that seed back.
-    leech.set_file_selection(Vec::new(), Vec::new(), Vec::new());
+    leech.set_file_priorities(&[]);
     leech.progress().wait_for(|progress| progress.state == State::Downloading).await.unwrap();
     complete(&mut leech).await;
     assert_eq!(leech.progress().borrow().pieces_done, 10);
@@ -2464,7 +2613,11 @@ async fn joins_both_swarms_of_a_torrent_with_both_kinds_of_hashes() {
     let tracker = spawn_tracker_of(newer.info_hash, newer_addr, asked.clone()).await;
     let older_session = local_session().await;
     let older_dir = temp_dir("both-older");
-    let options = Options { download_dir: older_dir.clone(), trackers: Some(vec![vec![tracker]]), ..Options::default() };
+    let options = {
+        let mut it = Options::new(older_dir.clone());
+        it.trackers = Some(vec![vec![tracker]]);
+        it
+    };
     let mut older = older_session.add(meta.clone(), options).unwrap();
     complete(&mut older).await;
     assert!(same(&older_dir));
@@ -2542,8 +2695,17 @@ async fn downloads_the_newer_torrents_this_crate_makes() {
         std::fs::write(path, data).unwrap();
     }
     let make = |format| {
-        create(&seed_dir.join("made"), &Making { format, piece_length: Some(32 * 1024), ..Making::default() }, |_, _| std::ops::ControlFlow::Continue(()))
-            .unwrap()
+        create(
+            &seed_dir.join("made"),
+            &{
+                let mut it = Making::default();
+                it.format = format;
+                it.piece_length = Some(32 * 1024);
+                it
+            },
+            |_, _| std::ops::ControlFlow::Continue(()),
+        )
+        .unwrap()
     };
     let (older, newer, both) = (make(Format::V1), make(Format::V2), make(Format::Hybrid));
     let readings = [
@@ -2894,7 +3056,7 @@ async fn downloads_from_a_bittorrent_v2_magnet_link() {
     assert_eq!(magnet.info_hash, meta.info_hash);
     let leech_session = local_session().await;
     let leech_dir = temp_dir("v2-magnet-leech");
-    let mut leech = leech_session.add_magnet(magnet, Options { download_dir: leech_dir.clone(), ..Options::default() }).unwrap();
+    let mut leech = leech_session.add_magnet(magnet, Options::new(leech_dir.clone())).unwrap();
     complete(&mut leech).await;
     for (path, data) in &files {
         assert!(std::fs::read(leech_dir.join("pack").join(path)).unwrap() == *data, "{path}");
@@ -2981,7 +3143,7 @@ async fn takes_piece_hashes_from_another_peer_than_the_metadata() {
     let link = format!("magnet:?xt=urn:btmh:1220{whole}&x.pe={metadata_peer}&x.pe={hash_peer}");
     let session = local_session().await;
     let dir = temp_dir("v2-hashes-elsewhere");
-    let leech = session.add_magnet(athelion_core::magnet::Magnet::parse(&link).unwrap(), Options { download_dir: dir.clone(), ..Options::default() }).unwrap();
+    let leech = session.add_magnet(athelion_core::magnet::Magnet::parse(&link).unwrap(), Options::new(dir.clone())).unwrap();
     let mut put_together = None;
     for _ in 0..400 {
         put_together = leech.torrent_file();
@@ -3020,7 +3182,7 @@ async fn downloads_only_the_files_a_magnet_link_asks_for() {
     // The third file is the second with data; an empty one lies between.
     let leech_session = local_session().await;
     let leech_dir = temp_dir("select-only-leech");
-    let options = Options { download_dir: leech_dir.clone(), ..Options::default() };
+    let options = Options::new(leech_dir.clone());
     let mut leech = leech_session.add_magnet(athelion_core::magnet::Magnet::parse(&link).unwrap(), options).unwrap();
     complete(&mut leech).await;
     assert!(std::fs::read(leech_dir.join("pack/b.bin")).unwrap() == data[FIRST_FILE..]);
@@ -3329,7 +3491,13 @@ async fn asks_a_peer_that_answers_in_bursts_for_more_at_a_time() {
     let seeder = spawn_pulsed_seeder(data.clone(), PIECE, meta.info_hash).await;
 
     // A plain connection at once: the stand-in knows no other kind.
-    let settings = Settings { policy: Policy { allow_private_addresses: true }, encryption: Encryption::Allow, utp: UtpMode::Off, ..Settings::default() };
+    let settings = {
+        let mut it = Settings::default();
+        it.policy = Policy::default().with_private_addresses(true);
+        it.encryption = Encryption::Allow;
+        it.utp = UtpMode::Off;
+        it
+    };
     let session = Session::bind("127.0.0.1:0".parse().unwrap(), settings).await.unwrap();
     let dir = temp_dir("asks_a_peer_that_answers_in_bursts_for_more_at_a_time");
     let mut torrent = start(&session, &meta, &dir, vec![seeder]);

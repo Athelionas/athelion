@@ -143,15 +143,17 @@ impl Manager {
                 false => Ok(value),
             }
         };
-        let options = create::Options {
-            format: new.format.into(),
-            name: None,
-            piece_length: new.piece_length,
-            trackers: Manager::checked_tiers(new.trackers)?,
-            web_seeds: Manager::checked_web_seeds(new.web_seeds)?,
-            private: new.private,
-            comment: text(new.comment, MAX_COMMENT_LENGTH, "the comment")?,
-            source: text(new.source, MAX_SOURCE_LENGTH, "the source tag")?,
+        let options = {
+            let mut it = create::Options::default();
+            it.format = new.format.into();
+            it.name = None;
+            it.piece_length = new.piece_length;
+            it.trackers = Manager::checked_tiers(new.trackers)?;
+            it.web_seeds = Manager::checked_web_seeds(new.web_seeds)?;
+            it.private = new.private;
+            it.comment = text(new.comment, MAX_COMMENT_LENGTH, "the comment")?;
+            it.source = text(new.source, MAX_SOURCE_LENGTH, "the source tag")?;
+            it
         };
         let label = checked_label(new.label)?;
 

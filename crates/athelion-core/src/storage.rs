@@ -82,6 +82,7 @@ pub struct Entry {
 
 /// What an `Entry` names, as far as the callers need it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Found {
     /// Its length in bytes.
     pub len: u64,

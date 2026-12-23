@@ -467,12 +467,17 @@ async fn a_download_that_receives_nothing_gives_up_its_place() {
     let (place, seed_dir) = (dir.join("downloads"), dir.join("seed"));
     std::fs::create_dir_all(&place).unwrap();
     std::fs::create_dir_all(&seed_dir).unwrap();
-    let settings = Settings { dht: None, policy: Policy { allow_private_addresses: true }, ..Settings::default() };
+    let settings = {
+        let mut it = Settings::default();
+        it.dht = None;
+        it.policy = Policy::default().with_private_addresses(true);
+        it
+    };
     // Two megabytes that a separate session seeds, and five bytes nobody has.
     std::fs::write(seed_dir.join("large.bin"), (0..2_000_000u32).map(|i| (i % 251) as u8).collect::<Vec<u8>>()).unwrap();
     let large = athelion_core::create::create(&seed_dir.join("large.bin"), &Default::default(), |_, _| std::ops::ControlFlow::Continue(())).unwrap();
     let seed_session = Session::bind("127.0.0.1:0".parse().unwrap(), settings.clone()).await.unwrap();
-    let mut seed = seed_session.add(Metainfo::from_bytes(&large).unwrap(), Options { download_dir: seed_dir, ..Options::default() }).unwrap();
+    let mut seed = seed_session.add(Metainfo::from_bytes(&large).unwrap(), Options::new(seed_dir)).unwrap();
     seed.wait_complete().await.unwrap();
     let mut small = b"d4:infod6:lengthi5e4:name5:hello12:piece lengthi16384e6:pieces20:".to_vec();
     small.extend_from_slice(&[0xaa, 0xf4, 0xc6, 0x1d, 0xdc, 0xc5, 0xe8, 0xa2, 0xda, 0xbe, 0xde, 0x0f, 0x3b, 0x48, 0x2c, 0xd9, 0xae, 0xa9, 0x43, 0x4d]);
@@ -619,7 +624,13 @@ async fn lets_only_so_many_torrents_download_at_once() {
     };
     let db = Arc::new(Db::open(&dir.join("state.redb")).unwrap());
     let load = || async {
-        let session = Session::bind("127.0.0.1:0".parse().unwrap(), Settings { dht: None, ..Settings::default() }).await.unwrap();
+        let session = Session::bind("127.0.0.1:0".parse().unwrap(), {
+            let mut it = Settings::default();
+            it.dht = None;
+            it
+        })
+        .await
+        .unwrap();
         let locations = Locations { default: place.clone(), allowed: Vec::new(), incomplete: None };
         Manager::load(session, db.clone(), locations).await.unwrap()
     };
@@ -1187,7 +1198,11 @@ async fn throttles_repeated_login_failures() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn adds_magnet_links_through_the_api() {
-    let settings = Settings { policy: Policy { allow_private_addresses: true }, ..Settings::default() };
+    let settings = {
+        let mut it = Settings::default();
+        it.policy = Policy::default().with_private_addresses(true);
+        it
+    };
     let daemon = Daemon::start_with("adds_magnet_links_through_the_api", settings.clone()).await;
     let set_cookie = daemon.login(PASSWORD).await.headers()["set-cookie"].to_str().unwrap().to_owned();
     let cookie = set_cookie.split(';').next().unwrap();
@@ -1202,7 +1217,14 @@ async fn adds_magnet_links_through_the_api() {
     std::fs::create_dir_all(&seed_dir).unwrap();
     std::fs::write(seed_dir.join("hello"), b"hello").unwrap();
     let seed_session = Session::bind("127.0.0.1:0".parse().unwrap(), settings).await.unwrap();
-    let mut seed = seed_session.add(meta.clone(), Options { download_dir: seed_dir, peers: vec![], resume: None, ..Options::default() }).unwrap();
+    let mut seed = seed_session
+        .add(meta.clone(), {
+            let mut it = Options::new(seed_dir);
+            it.peers = vec![];
+            it.resume = None;
+            it
+        })
+        .unwrap();
     seed.wait_complete().await.unwrap();
 
     let id = auth::hex(&meta.info_hash);
@@ -1259,7 +1281,11 @@ async fn adds_magnet_links_through_the_api() {
 async fn selects_files_limits_rates_and_lists_peers() {
     use sha1::{Digest, Sha1};
 
-    let settings = Settings { policy: Policy { allow_private_addresses: true }, ..Settings::default() };
+    let settings = {
+        let mut it = Settings::default();
+        it.policy = Policy::default().with_private_addresses(true);
+        it
+    };
     let daemon = Daemon::start_with("selects_files_limits_rates_and_lists_peers", settings.clone()).await;
     let set_cookie = daemon.login(PASSWORD).await.headers()["set-cookie"].to_str().unwrap().to_owned();
     let cookie = set_cookie.split(';').next().unwrap();
@@ -1281,7 +1307,12 @@ async fn selects_files_limits_rates_and_lists_peers() {
     std::fs::write(seed_dir.join("two/a"), &data[..40_000]).unwrap();
     std::fs::write(seed_dir.join("two/b"), &data[40_000..]).unwrap();
     let seed_session = Session::bind("127.0.0.1:0".parse().unwrap(), settings).await.unwrap();
-    let options = Options { download_dir: seed_dir, peers: vec![], resume: None, ..Options::default() };
+    let options = {
+        let mut it = Options::new(seed_dir);
+        it.peers = vec![];
+        it.resume = None;
+        it
+    };
     let mut seed = seed_session.add(meta.clone(), options).unwrap();
     seed.wait_complete().await.unwrap();
 
@@ -1756,7 +1787,11 @@ async fn manages_api_tokens_and_the_password() {
 /// that its files can be chosen before anything is downloaded.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_paused_magnet_link_learns_its_files_and_downloads_nothing() {
-    let settings = Settings { policy: Policy { allow_private_addresses: true }, ..Settings::default() };
+    let settings = {
+        let mut it = Settings::default();
+        it.policy = Policy::default().with_private_addresses(true);
+        it
+    };
     let daemon = Daemon::start_with("a_paused_magnet_link_learns_its_files", settings.clone()).await;
     let set_cookie = daemon.login(PASSWORD).await.headers()["set-cookie"].to_str().unwrap().to_owned();
     let cookie = set_cookie.split(';').next().unwrap();
@@ -1769,7 +1804,7 @@ async fn a_paused_magnet_link_learns_its_files_and_downloads_nothing() {
     std::fs::create_dir_all(&seed_dir).unwrap();
     std::fs::write(seed_dir.join("hello"), b"hello").unwrap();
     let seed_session = Session::bind("127.0.0.1:0".parse().unwrap(), settings).await.unwrap();
-    let mut seed = seed_session.add(meta.clone(), Options { download_dir: seed_dir, ..Options::default() }).unwrap();
+    let mut seed = seed_session.add(meta.clone(), Options::new(seed_dir)).unwrap();
     seed.wait_complete().await.unwrap();
     let id = auth::hex(&meta.info_hash);
     let uri = format!("magnet:?xt=urn:btih:{id}&x.pe=127.0.0.1:{}", seed_session.port());
@@ -1829,7 +1864,11 @@ async fn a_paused_magnet_link_learns_its_files_and_downloads_nothing() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn saves_elsewhere_moves_data_and_bans_addresses() {
-    let settings = Settings { policy: Policy { allow_private_addresses: true }, ..Settings::default() };
+    let settings = {
+        let mut it = Settings::default();
+        it.policy = Policy::default().with_private_addresses(true);
+        it
+    };
     let daemon = Daemon::start_with("saves_elsewhere_moves_data_and_bans_addresses", settings.clone()).await;
     let set_cookie = daemon.login(PASSWORD).await.headers()["set-cookie"].to_str().unwrap().to_owned();
     let cookie = set_cookie.split(';').next().unwrap();
@@ -1844,7 +1883,7 @@ async fn saves_elsewhere_moves_data_and_bans_addresses() {
     std::fs::create_dir_all(&seed_dir).unwrap();
     std::fs::write(seed_dir.join("hello"), b"hello").unwrap();
     let seed_session = Session::bind("127.0.0.1:0".parse().unwrap(), settings).await.unwrap();
-    let mut seed = seed_session.add(meta.clone(), Options { download_dir: seed_dir, ..Options::default() }).unwrap();
+    let mut seed = seed_session.add(meta.clone(), Options::new(seed_dir)).unwrap();
     seed.wait_complete().await.unwrap();
     let id = auth::hex(&meta.info_hash);
     let uri = format!("magnet:?xt=urn:btih:{id}&x.pe=127.0.0.1:{}", seed_session.port());
@@ -2041,7 +2080,11 @@ async fn saves_elsewhere_moves_data_and_bans_addresses() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn applies_torrent_options_and_stops_seeding_at_its_limits() {
-    let settings = Settings { policy: Policy { allow_private_addresses: true }, ..Settings::default() };
+    let settings = {
+        let mut it = Settings::default();
+        it.policy = Policy::default().with_private_addresses(true);
+        it
+    };
     let daemon = Daemon::start_with("applies_torrent_options_and_stops_seeding_at_its_limits", settings.clone()).await;
     let set_cookie = daemon.login(PASSWORD).await.headers()["set-cookie"].to_str().unwrap().to_owned();
     let cookie = set_cookie.split(';').next().unwrap();
@@ -2055,7 +2098,7 @@ async fn applies_torrent_options_and_stops_seeding_at_its_limits() {
     std::fs::create_dir_all(&seed_dir).unwrap();
     std::fs::write(seed_dir.join("hello"), b"hello").unwrap();
     let seed_session = Session::bind("127.0.0.1:0".parse().unwrap(), settings).await.unwrap();
-    let mut seed = seed_session.add(meta.clone(), Options { download_dir: seed_dir, ..Options::default() }).unwrap();
+    let mut seed = seed_session.add(meta.clone(), Options::new(seed_dir)).unwrap();
     seed.wait_complete().await.unwrap();
     let id = auth::hex(&meta.info_hash);
     let uri = format!("magnet:?xt=urn:btih:{id}&x.pe=127.0.0.1:{}", seed_session.port());

@@ -115,6 +115,7 @@ pub struct Block {
 
 /// A message of the peer wire protocol.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Message {
     /// An empty message that only keeps the connection open.
     KeepAlive,

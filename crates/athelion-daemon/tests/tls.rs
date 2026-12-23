@@ -103,7 +103,11 @@ async fn refuses_a_tracker_with_a_certificate_it_cannot_check() {
     let mut torrent = format!("d8:announce{}:{tracker}4:infod6:lengthi5e4:name5:hello12:piece lengthi16384e6:pieces20:", tracker.len()).into_bytes();
     torrent.extend_from_slice(b"xxxxxxxxxxxxxxxxxxxxee");
     let db = Arc::new(Db::open(&dir.join("state.redb")).unwrap());
-    let settings = Settings { policy: athelion_core::tracker::Policy { allow_private_addresses: true }, ..Settings::default() };
+    let settings = {
+        let mut it = Settings::default();
+        it.policy = athelion_core::tracker::Policy::default().with_private_addresses(true);
+        it
+    };
     let session = Session::bind("127.0.0.1:0".parse().unwrap(), settings).await.unwrap();
     let locations = Locations { default: dir.join("downloads"), allowed: Vec::new(), incomplete: None };
     let manager = Manager::load(session, db.clone(), locations).await.unwrap();

@@ -24,6 +24,7 @@ use crate::wire::HANDSHAKE_LEN;
 
 /// How peer connections are protected against inspection.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Encryption {
     /// Encrypted connections are accepted, but outgoing ones are plain.
     Allow,
