@@ -214,7 +214,7 @@ export interface Locations {
 /** Transfer limits in bytes per second for all torrents together; zero means unlimited. */
 /** The settings of the network side; a change of them makes the daemon start anew. */
 export interface Network {
-  encryption: 'allow' | 'prefer' | 'require';
+  encryption: 'allow' | 'prefer' | 'require' | 'handshake';
   utp: boolean;
   utp_first: boolean;
   max_connections: number;

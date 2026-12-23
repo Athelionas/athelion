@@ -895,7 +895,7 @@ test.describe('network', () => {
     let section = part(dialog, 'Network');
     const encryption = () => field(section, 'Encrypted connections');
     await expect(encryption()).toHaveValue('prefer');
-    await expect(encryption().locator('option')).toHaveText(['Accepted', 'Preferred', 'Required']);
+    await expect(encryption().locator('option')).toHaveText(['Accepted', 'Preferred', 'Preferred, handshake only', 'Required']);
     // Nothing chosen here yet: the configuration file holds.
     await expect(note(section)).not.toContainText('These go before the configuration file');
     await expect(section.getByRole('button', { name: "Use the file's" })).toHaveCount(0);
@@ -924,6 +924,11 @@ test.describe('network', () => {
     await expect(section.locator('.hint').filter({ hasText: 'peers that cannot encrypt are refused' })).toHaveCount(0);
     await save(section).click();
     await expect.poll(() => network(daemon)).toMatchObject({ chosen: true, restarting: false, settings: { encryption: 'allow' } });
+    // The handshake alone obfuscated: taken as it runs too, and said what it means.
+    await encryption().selectOption({ label: 'Preferred, handshake only' });
+    await expect(section.locator('p.hint').filter({ hasText: 'Handshake only:' })).toContainText('the data itself is sent in the clear where the peer agrees');
+    await save(section).click();
+    await expect.poll(() => network(daemon)).toMatchObject({ chosen: true, restarting: false, settings: { encryption: 'handshake' } });
     // The same as the file, chosen here, is said to be the same.
     await encryption().selectOption('prefer');
     await save(section).click();

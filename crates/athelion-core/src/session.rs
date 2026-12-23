@@ -305,6 +305,7 @@ impl Inner {
         match self.encryption.load(Ordering::Relaxed) {
             0 => Encryption::Allow,
             1 => Encryption::Prefer,
+            3 => Encryption::Handshake,
             _ => Encryption::Require,
         }
     }
@@ -1004,7 +1005,7 @@ mod tests {
     async fn changes_how_connections_are_made_while_it_runs() {
         let session = Session::bind("127.0.0.1:0".parse().unwrap(), Settings { dht: None, ..Settings::default() }).await.unwrap();
         assert_eq!(session.encryption(), Encryption::Prefer);
-        for mode in [Encryption::Require, Encryption::Allow, Encryption::Prefer] {
+        for mode in [Encryption::Require, Encryption::Allow, Encryption::Handshake, Encryption::Prefer] {
             session.set_encryption(mode);
             assert_eq!((session.encryption(), session.inner.encryption()), (mode, mode));
         }

@@ -6,6 +6,18 @@ Changes that are not released yet are collected under "Unreleased".
 
 ## Unreleased
 
+## 0.8.0
+
+### Added
+
+- `encryption = "handshake"` ("Preferred, handshake only" in the web
+  UI): as `"prefer"`, but both the cipher and the plain stream are
+  offered to a peer, and of a peer's offer of both the plain stream is
+  taken. The handshake stays obfuscated, so which torrent a connection
+  is for stays hidden; the data itself is then sent in the clear and
+  costs no cipher, which at high rates is what takes the most processor
+  time. A peer that insists on the cipher gets it. Not the default.
+
 ## 0.7.3
 
 ### Added

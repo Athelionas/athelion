@@ -35,6 +35,13 @@ pub enum Encryption {
     Prefer,
     /// Only encrypted connections, in both directions.
     Require,
+    /// As `Prefer`, but only the handshake is obfuscated where the peer
+    /// agrees to it: both methods are offered, and of a peer's offer of
+    /// both the plain stream is taken. What is transferred can then be
+    /// read on the way, and costs no cipher; which torrent it belongs to
+    /// stays hidden in the handshake. A peer that insists on the cipher
+    /// gets it.
+    Handshake,
 }
 
 const PRIME: &[u8; KEY_LEN] = b"\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xC9\x0F\xDA\xA2\x21\x68\xC2\x34\xC4\xC6\x62\x8B\x80\xDC\x1C\xD1\
@@ -222,16 +229,16 @@ pub(crate) async fn connect(addr: SocketAddr, info_hash: &[u8; 20], mode: Encryp
     }
     let stream = open().await?;
     let over_tcp = matches!(stream, Transport::Tcp(_));
-    match timeout(HANDSHAKE_TIMEOUT, initiate(stream, info_hash)).await {
+    match timeout(HANDSHAKE_TIMEOUT, initiate(stream, info_hash, mode)).await {
         Ok(Ok(link)) => Ok(link),
         // A peer without encryption drops the connection; try again in the clear.
-        Ok(Err(_)) | Err(_) if mode == Encryption::Prefer => Ok(Link::new(open().await?, Vec::new(), None)),
+        Ok(Err(_)) | Err(_) if matches!(mode, Encryption::Prefer | Encryption::Handshake) => Ok(Link::new(open().await?, Vec::new(), None)),
         // So does a peer that takes TCP connections only to close them
         // and speaks uTP alone. In the clear the caller finds that out;
         // where encryption is insisted on, it is found out here.
         Ok(Err(_)) | Err(_) if over_tcp && utp.is_some() => {
             let stream = self::open(addr, utp, true).await?;
-            timeout(HANDSHAKE_TIMEOUT, initiate(stream, info_hash)).await.map_err(|_| io::ErrorKind::TimedOut)?
+            timeout(HANDSHAKE_TIMEOUT, initiate(stream, info_hash, mode)).await.map_err(|_| io::ErrorKind::TimedOut)?
         }
         Ok(Err(error)) => Err(error),
         Err(_) => Err(io::ErrorKind::TimedOut.into()),
@@ -328,7 +335,7 @@ async fn read_decrypted(stream: &mut Transport, cipher: &mut Rc4, len: usize) ->
 }
 
 /// The initiating side of the handshake.
-async fn initiate(mut stream: Transport, info_hash: &[u8; 20]) -> io::Result<Link> {
+async fn initiate(mut stream: Transport, info_hash: &[u8; 20], mode: Encryption) -> io::Result<Link> {
     let keys = KeyPair::generate();
     stream.write_all(&[&keys.public[..], &padding()].concat()).await?;
     let mut theirs = [0u8; KEY_LEN];
@@ -340,10 +347,12 @@ async fn initiate(mut stream: Transport, info_hash: &[u8; 20]) -> io::Result<Lin
     let mut message = hash(&[b"req1", &secret]).to_vec();
     let (torrent, proof) = (hash(&[b"req2", info_hash]), hash(&[b"req3", &secret]));
     message.extend(torrent.iter().zip(proof).map(|(a, b)| a ^ b));
-    // The verification constant, the methods offered (RC4 only), no
+    // The verification constant, the methods offered (RC4, and the plain
+    // stream too where the handshake alone is to be obfuscated), no
     // padding and no initial payload.
+    let offered = if mode == Encryption::Handshake { RC4 | PLAINTEXT } else { RC4 };
     let mut offer = [0u8; 16];
-    offer[8..12].copy_from_slice(&RC4.to_be_bytes());
+    offer[8..12].copy_from_slice(&offered.to_be_bytes());
     encrypt.apply(&mut offer);
     message.extend(offer);
     stream.write_all(&message).await?;
@@ -356,11 +365,13 @@ async fn initiate(mut stream: Transport, info_hash: &[u8; 20]) -> io::Result<Lin
     let answer = read_decrypted(&mut stream, &mut decrypt, 6).await?;
     let selected = u32::from_be_bytes(answer[..4].try_into().expect("4 bytes"));
     let pad = usize::from(u16::from_be_bytes([answer[4], answer[5]]));
-    if selected != RC4 || pad > MAX_PAD {
-        return Err(refused("the peer did not select RC4"));
+    // One method, and one of those offered.
+    if (selected != RC4 && selected != PLAINTEXT) || selected & offered == 0 || pad > MAX_PAD {
+        return Err(refused("the peer selected no method that was offered"));
     }
     read_decrypted(&mut stream, &mut decrypt, pad).await?;
-    Ok(Link::new(stream, Vec::new(), Some((decrypt, encrypt))))
+    let ciphers = (selected == RC4).then_some((decrypt, encrypt));
+    Ok(Link::new(stream, Vec::new(), ciphers))
 }
 
 /// The receiving side of the handshake, after the peer's key was read.
@@ -393,9 +404,9 @@ async fn respond(mut stream: Transport, theirs: &[u8; KEY_LEN], mode: Encryption
         // Where obfuscation is only put up with, a peer that leaves the
         // choice gets the plain stream after the handshake: the cipher
         // costs more processor time than anything else in a transfer.
-        (true, true, Encryption::Allow) => PLAINTEXT,
+        (true, true, Encryption::Allow | Encryption::Handshake) => PLAINTEXT,
         (true, _, _) => RC4,
-        (false, true, Encryption::Allow | Encryption::Prefer) => PLAINTEXT,
+        (false, true, Encryption::Allow | Encryption::Prefer | Encryption::Handshake) => PLAINTEXT,
         _ => return Err(refused("no acceptable encryption method offered")),
     };
     let mut answer = [0u8; 14];
@@ -653,6 +664,35 @@ mod tests {
         assert_eq!(inbound, outbound);
         b.writer.write_all(b"reply").await.unwrap();
         assert_eq!(&writer.await.unwrap(), b"reply");
+    }
+
+    /// Whether each end of a connection set up in these modes ciphers the stream.
+    async fn ciphered(connecting: Encryption, accepting: Encryption) -> (bool, bool) {
+        let (connected, accepted) = pair(connecting, accepting, &[]).await;
+        let (mut a, (mut b, info_hash)) = (connected.unwrap(), accepted.unwrap());
+        assert!(info_hash.is_some(), "the handshake was obfuscated");
+        // The stream carries data both ways, whatever was agreed.
+        a.writer.write_all(b"\x13BitTorrent protocol, one way").await.unwrap();
+        let mut got = [0u8; 29];
+        b.reader.read_exact(&mut got).await.unwrap();
+        assert_eq!(&got, b"\x13BitTorrent protocol, one way");
+        b.writer.write_all(b"and back").await.unwrap();
+        let mut got = [0u8; 8];
+        a.reader.read_exact(&mut got).await.unwrap();
+        assert_eq!(&got, b"and back");
+        (a.encrypted, b.encrypted)
+    }
+
+    #[tokio::test]
+    async fn the_handshake_alone_is_obfuscated_where_both_agree() {
+        // Asked for by the one connecting: a peer that prefers the cipher keeps it.
+        assert_eq!(ciphered(Encryption::Handshake, Encryption::Handshake).await, (false, false));
+        assert_eq!(ciphered(Encryption::Handshake, Encryption::Allow).await, (false, false));
+        assert_eq!(ciphered(Encryption::Handshake, Encryption::Prefer).await, (true, true));
+        assert_eq!(ciphered(Encryption::Handshake, Encryption::Require).await, (true, true));
+        // The others offer the cipher alone, and get it.
+        assert_eq!(ciphered(Encryption::Prefer, Encryption::Handshake).await, (true, true));
+        assert_eq!(ciphered(Encryption::Require, Encryption::Handshake).await, (true, true));
     }
 
     #[tokio::test]

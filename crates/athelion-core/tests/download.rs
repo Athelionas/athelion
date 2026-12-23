@@ -785,7 +785,7 @@ async fn reaches_over_utp_a_peer_that_closes_tcp_connections() {
     });
 
     let mut dirs = vec![seed_dir];
-    for encryption in [Encryption::Prefer, Encryption::Require, Encryption::Allow] {
+    for encryption in [Encryption::Prefer, Encryption::Require, Encryption::Allow, Encryption::Handshake] {
         let before = taken.load(Ordering::Relaxed);
         let session = Session::bind("127.0.0.1:0".parse().unwrap(), {
             let mut it = open();

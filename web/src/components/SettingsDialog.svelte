@@ -111,7 +111,7 @@
   let networkProblem = $state('');
   let restarting = $state(false);
   const transport = (settings: Network) => (!settings.utp ? 'tcp' : settings.utp_first ? 'utp-first' : 'both');
-  const ENCRYPTION = { allow: 'accepted', prefer: 'preferred', require: 'required' };
+  const ENCRYPTION = { allow: 'accepted', prefer: 'preferred', require: 'required', handshake: 'preferred, handshake only' };
   const TRANSPORT = { tcp: 'TCP alone', both: 'TCP, then uTP', 'utp-first': 'uTP, then TCP' };
   const differs = $derived(
     network && networkFile ? (Object.keys(network) as (keyof Network)[]).filter((key) => network![key] !== networkFile![key]) : [],
@@ -627,6 +627,7 @@
               <select bind:value={network.encryption} disabled={restarting}>
                 <option value="allow">Accepted</option>
                 <option value="prefer">Preferred</option>
+                <option value="handshake">Preferred, handshake only</option>
                 <option value="require">Required</option>
               </select>
             </span>
@@ -677,6 +678,9 @@
         </div>
         {#if networkFile && network.port !== networkFile.port}
           <p class="hint">Another peer port has to be opened in the firewall, and passed on by the router, like the one before.</p>
+        {/if}
+        {#if network.encryption === 'handshake'}
+          <p class="hint">Handshake only: which torrent a connection is for stays hidden, the data itself is sent in the clear where the peer agrees. This takes the least processor time.</p>
         {/if}
         {#if network.encryption === 'require'}
           <p class="hint">Required: peers that cannot encrypt are refused, which leaves fewer peers.</p>

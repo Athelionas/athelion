@@ -86,6 +86,10 @@ listen = "0.0.0.0:6881"
 #             processor time at high rates)
 #   "prefer"  also try obfuscation first on outgoing connections
 #   "require" refuse every connection that is not obfuscated
+#   "handshake" as "prefer", but obfuscate the handshake alone where the
+#             peer agrees: which torrent a connection is for stays
+#             hidden, the data itself goes in the clear and costs no
+#             cipher. A peer that insists on the cipher gets it.
 encryption = "prefer"
 # Speak uTP beside TCP, on the UDP port with the same number as the one
 # above. Peers may then connect over UDP, and uTP is tried where TCP fails

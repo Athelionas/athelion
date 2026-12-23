@@ -79,6 +79,7 @@ pub enum Encryption {
     #[default]
     Prefer,
     Require,
+    Handshake,
 }
 
 impl From<Encryption> for athelion_core::session::Encryption {
@@ -87,6 +88,7 @@ impl From<Encryption> for athelion_core::session::Encryption {
             Encryption::Allow => Self::Allow,
             Encryption::Prefer => Self::Prefer,
             Encryption::Require => Self::Require,
+            Encryption::Handshake => Self::Handshake,
         }
     }
 }
@@ -108,7 +110,8 @@ pub struct Peers {
     pub local_discovery_interfaces: Vec<String>,
     /// Obfuscation of peer connections: `allow` accepts it, `prefer`
     /// also tries it first on outgoing connections, `require` refuses
-    /// everything else.
+    /// everything else, `handshake` is `prefer` with the handshake alone
+    /// obfuscated where the peer agrees.
     pub encryption: Encryption,
     /// Speak uTP beside TCP, on the UDP port with the same number.
     pub utp: bool,
