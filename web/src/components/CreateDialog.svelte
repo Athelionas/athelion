@@ -127,7 +127,7 @@
         </div>
       {/if}
       {#if shown}
-        <p class="where mono" title={shown.path}>{shown.path}</p>
+        <p class="where mono" title={shown.path}><bdi dir="ltr">{shown.path}</bdi></p>
         <ul aria-label="What is in {shown.path}">
           {#if shown.parent}
             <li>
@@ -319,12 +319,17 @@
     border-radius: 10px;
     background: var(--bg-sunk);
     color: var(--ink);
+    font-family: inherit;
     font-size: 12.5px;
   }
 
   input[type='text'],
   select {
     height: 38px;
+  }
+
+  input[type='checkbox'] {
+    accent-color: var(--sun);
   }
 
   textarea {
@@ -400,6 +405,9 @@
     font-size: 12px;
     text-overflow: ellipsis;
     white-space: nowrap;
+    /* Cut at the start, so that where one is stays in view. */
+    direction: rtl;
+    text-align: left;
   }
 
   .panel ul {
@@ -497,6 +505,7 @@
 
   .made {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 0.5rem;
     margin: 0;
     padding: 0;
@@ -505,6 +514,7 @@
 
   .made li {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 0.35rem;
     padding: 0.6rem 0.75rem;
     border: 1px solid var(--line-soft);

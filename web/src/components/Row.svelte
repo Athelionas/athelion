@@ -229,13 +229,22 @@
     color: var(--ink-dim);
   }
 
+  /* One line of text, so that what has no room ends in an ellipsis. */
   .sub {
-    display: flex;
-    align-items: center;
-    gap: 0.3rem;
+    display: block;
     overflow: hidden;
     color: var(--ink-dim);
     font-size: 12px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .sub > :global(*) {
+    vertical-align: middle;
+  }
+
+  .sub .chip {
+    display: inline-block;
     white-space: nowrap;
   }
 

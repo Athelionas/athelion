@@ -241,22 +241,46 @@ export async function faults(page: Page, within = 'body'): Promise<string[]> {
       }
       return false;
     };
+    // Whether it can be scrolled to sideways, inside something smaller
+    // than a dialog: a dialog that scrolls sideways is itself a fault.
     const scrolls = (element: Element) => {
-      for (let up: Element | null = element; up; up = up.parentElement) {
+      for (let up: Element | null = element; up && up.tagName !== 'DIALOG'; up = up.parentElement) {
         const style = getComputedStyle(up);
         if (/(auto|scroll)/.test(style.overflowX) && up.scrollWidth > up.clientWidth) return true;
       }
       return false;
     };
+    // Whether it is laid out against the window, whatever it is inside of.
+    const pinned = (element: Element) => {
+      for (let up: Element | null = element; up && up.tagName !== 'DIALOG'; up = up.parentElement) {
+        if (getComputedStyle(up).position === 'fixed') return true;
+      }
+      return false;
+    };
+    // The part of its box that the ancestors which cut or scroll let through.
+    const seen = (element: Element) => {
+      let { left, right, top, bottom } = element.getBoundingClientRect();
+      for (let up = element.parentElement; up; up = up.parentElement) {
+        if (getComputedStyle(up).position === 'fixed' && up !== element.parentElement) break;
+        const style = getComputedStyle(up);
+        if (!/(auto|scroll|hidden|clip)/.test(style.overflowX + style.overflowY)) continue;
+        const outer = up.getBoundingClientRect();
+        [left, right, top, bottom] = [Math.max(left, outer.left), Math.min(right, outer.right), Math.max(top, outer.top), Math.min(bottom, outer.bottom)];
+      }
+      return { left, right, top, bottom, width: right - left, height: bottom - top };
+    };
 
     const page = document.documentElement;
     if (page.scrollWidth > page.clientWidth + 1) found.push(`the page is wider than the window: ${page.scrollWidth} > ${page.clientWidth}`);
 
-    const all = [...root.querySelectorAll('*')].filter((element) => visible(element) && !clippedAway(element));
-    const dialog = document.querySelector('dialog[open]');
+    // Under a modal dialog nothing else can be reached: it alone is looked at.
+    const dialog = [...document.querySelectorAll('dialog[open]')].filter((one) => one.matches(':modal')).at(-1) ?? document.querySelector('dialog[open]');
+    const inside = dialog && root.contains(dialog) ? dialog : root;
+    const all = [...inside.querySelectorAll('*')].filter((element) => visible(element) && !clippedAway(element));
+    if (dialog && dialog.scrollWidth > dialog.clientWidth + 1) found.push(`the dialog scrolls sideways: ${dialog.scrollWidth} > ${dialog.clientWidth}`);
     for (const element of all) {
       const style = getComputedStyle(element);
-      const box = element.getBoundingClientRect();
+      const box = seen(element);
       const own = [...element.childNodes].some((node) => node.nodeType === Node.TEXT_NODE && node.textContent!.trim().length > 0);
       // Text cut off without saying so.
       if (own && element.scrollWidth > element.clientWidth + 1 && /(hidden|clip)/.test(style.overflowX) && style.textOverflow !== 'ellipsis') {
@@ -271,7 +295,17 @@ export async function faults(page: Page, within = 'body'): Promise<string[]> {
       if ((own || control) && (box.right > window.innerWidth + 1 || box.left < -1) && !scrolls(element)) {
         found.push(`outside the window: ${say(element)} (${Math.round(box.left)}…${Math.round(box.right)} of ${window.innerWidth})`);
       }
-      if (dialog && dialog.contains(element) && element !== dialog) {
+      // Words squeezed into a column a letter or two wide.
+      const size = parseFloat(style.fontSize);
+      const words = [...element.childNodes].filter((node) => node.nodeType === Node.TEXT_NODE).map((node) => node.textContent!.trim()).join(' ');
+      if (own && words.length >= 6 && style.display !== 'inline' && element.clientWidth < size * 2.5 && element.clientHeight > size * 4) {
+        found.push(`text is squeezed into ${element.clientWidth} px: ${say(element)}`);
+      }
+      // A box to tick that is drawn as a field.
+      if (element.matches('input[type=checkbox], input[type=radio]') && (box.width > 40 || box.height > 40)) {
+        found.push(`a box to tick of ${Math.round(box.width)}×${Math.round(box.height)}: ${say(element)}`);
+      }
+      if (dialog && dialog.contains(element) && element !== dialog && !pinned(element)) {
         const outer = dialog.getBoundingClientRect();
         if ((box.right > outer.right + 1 || box.left < outer.left - 1) && !scrolls(element)) found.push(`outside its dialog: ${say(element)}`);
       }
@@ -285,7 +319,10 @@ export async function faults(page: Page, within = 'body'): Promise<string[]> {
         if (one.contains(other) || other.contains(one)) continue;
         // A label's hidden field under its styled stand-in is meant to overlap.
         if (one.closest('label') && one.closest('label') === other.closest('label')) continue;
-        const [x, y] = [one.getBoundingClientRect(), other.getBoundingClientRect()];
+        // So is a control that covers its whole row, with the others above it.
+        const covers = (under: Element, over: Element) => getComputedStyle(under).position === 'absolute' && Boolean(under.parentElement?.contains(over));
+        if (covers(one, other) || covers(other, one)) continue;
+        const [x, y] = [seen(one), seen(other)];
         const width = Math.min(x.right, y.right) - Math.max(x.left, y.left);
         const height = Math.min(x.bottom, y.bottom) - Math.max(x.top, y.top);
         if (width > 3 && height > 3) found.push(`controls overlap: ${say(one)} and ${say(other)}`);
@@ -339,7 +376,7 @@ export async function faults(page: Page, within = 'body'): Promise<string[]> {
 
 /**
  * Looks at the current screen in both themes and three widths: no fault
- * of layout in any, and a picture of each kept under `test-results/shots`.
+ * of layout in any, and a picture of each kept under `test-shots`.
  * `ready` is waited for after each change, for screens that rearrange.
  */
 export async function inspect(page: Page, name: string, options: { within?: string; sizes?: (keyof typeof SIZES)[]; ready?: () => Promise<void> } = {}): Promise<void> {

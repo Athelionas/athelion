@@ -55,7 +55,7 @@
         </div>
       {/if}
       {#if shown}
-        <p class="where mono" title={shown.path}>{shown.path}</p>
+        <p class="where mono" title={shown.path}><bdi dir="ltr">{shown.path}</bdi></p>
         <ul aria-label="Directories in {shown.path}">
           {#if shown.parent}
             <li>
@@ -86,6 +86,23 @@
     display: grid;
     gap: 0.4rem;
     justify-items: start;
+  }
+
+  /* (Drawn here: the styles of the form around it do not reach in.) */
+  .text-btn {
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--sun);
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .text-btn:hover,
+  .text-btn:focus-visible {
+    text-decoration: underline;
   }
 
   .panel {
@@ -166,6 +183,13 @@
 
   .entry.up {
     color: var(--ink-dim);
+  }
+
+  /* (The dialogs' own styles do not reach in here.) */
+  .problem {
+    margin: 0;
+    font-size: 0.8rem;
+    color: var(--err);
   }
 
   .note {

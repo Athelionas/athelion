@@ -7,7 +7,7 @@
 
   let { series, height = 150, label }: { series: RateSeries; height?: number; label: string } = $props();
 
-  const PAD = { top: 8, right: 8, bottom: 20, left: 78 };
+  const PAD = { top: 8, right: 8, bottom: 20, left: 86 };
   let width = $state(480);
   let at = $state<number | null>(null);
 

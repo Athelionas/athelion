@@ -113,7 +113,16 @@
     width: 100%;
   }
 
-  input {
+  input[type='checkbox'] {
+    flex: none;
+    width: 15px;
+    height: 15px;
+    margin: 0;
+    accent-color: var(--sun);
+    translate: 0 2px;
+  }
+
+  input:not([type='checkbox']) {
     height: 44px;
     padding: 0 0.9rem;
     border: 1px solid var(--line);
@@ -123,7 +132,7 @@
     letter-spacing: 0.12em;
   }
 
-  input:focus {
+  input:not([type='checkbox']):focus {
     outline: none;
     border-color: var(--sun);
     box-shadow: 0 0 0 3px color-mix(in srgb, var(--sun) 22%, transparent);

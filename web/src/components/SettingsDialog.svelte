@@ -78,8 +78,9 @@
     }
     labelProblem = '';
     const settings = { limit_down: (draft.down ?? 0) * KIB, limit_up: (draft.up ?? 0) * KIB, color: draft.color || null, download_dir: draft.dir.trim() || null };
-    await run(() => api.setLabelSettings(draft.name, settings), `Saved the settings of “${draft.name}”`);
-    await loadLabelDrafts().catch(() => {});
+    // What was typed stays where it is if the daemon refuses it.
+    const saved = await run(() => api.setLabelSettings(draft.name, settings), `Saved the settings of “${draft.name}”`);
+    if (saved) await loadLabelDrafts().catch(() => {});
   }
 
   async function resetLabel(draft: LabelDraft) {
@@ -142,17 +143,17 @@
       networkProblem = 'Connections: a whole number from 10 to 10000.';
       return;
     }
-    if (!Number.isInteger(network.port) || network.port < 1 || network.port > 65535) {
+    if (!Number.isInteger(network.port) || network.port < 1024 || network.port > 65535) {
       networkProblem = 'Peer port: a whole number from 1024 to 65535.';
       return;
     }
     networkProblem = '';
     const wanted = { ...network };
     let anew = false;
-    await run(async () => {
+    const saved = await run(async () => {
       anew = (await api.setNetwork(wanted)).restarting;
     }, 'Saved the network settings');
-    networkChosen = true;
+    if (saved) networkChosen = true;
     if (anew) await comeBack();
   }
 
@@ -961,6 +962,10 @@
     margin-top: -0.75rem;
   }
 
+  header + .status {
+    margin-top: 0.3rem;
+  }
+
   h4.sub {
     display: flex;
     align-items: center;
@@ -980,6 +985,7 @@
 
   .label-form {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 0.6rem;
     margin-bottom: 0.9rem;
     padding: 0.8rem 0.9rem;
@@ -990,17 +996,30 @@
 
   .label-head {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 0.8rem;
+    gap: 0.4rem 0.8rem;
+    min-width: 0;
+  }
+
+  .label-head .color {
+    flex: none;
   }
 
   .label-head .count {
+    flex: none;
+    white-space: nowrap;
     margin-right: auto;
     color: var(--ink-dim);
     font-size: 12px;
   }
 
   .label-head .chip {
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     padding: 0.05rem 0.6rem;
     border: 1px solid var(--line);
     border-radius: 999px;
@@ -1104,6 +1123,7 @@
 
   .field select {
     flex: 1;
+    width: 0;
     min-width: 0;
     height: 38px;
     margin: 0 -0.35rem;
@@ -1223,14 +1243,16 @@
 
   .tokens li {
     display: flex;
+    flex-wrap: wrap;
     align-items: baseline;
-    gap: 0.75rem;
+    gap: 0.2rem 0.75rem;
     padding: 0.5rem 0;
     border-top: 1px solid var(--line-soft);
   }
 
+  /* (Wide enough to be read, or on a line of its own.) */
   .name {
-    flex: 1;
+    flex: 1 1 9rem;
     min-width: 0;
     overflow-wrap: anywhere;
   }

@@ -17,9 +17,11 @@ Changes that are not released yet are collected under "Unreleased".
   hashed at a time; the making can be stopped.
 - `GET /api/v1/directories?files=true` lists the files of a directory
   beside its subdirectories.
-- The screens of the web UI are tested in a browser with Playwright, in
-  both themes and at three widths, with checks for text that is cut off,
-  lies outside its box or has too little contrast.
+- Every feature of the web UI is tested in a browser with Playwright,
+  in both themes and at three widths, with checks for text that is cut
+  off, lies outside its box or has too little contrast.
+- On a narrow screen the list can be put in order with a control of
+  its own, as its column headings are not shown there.
 
 ### Changed
 
@@ -57,7 +59,32 @@ Changes that are not released yet are collected under "Unreleased".
 - Less processor time for a transfer: an obfuscated connection no
   longer encrypts the same bytes again when the socket is full, and
   packets of a uTP connection that arrive together are acknowledged
-  together.
+  together. Choosing the next block of a piece no longer looks through
+  the blocks already asked for, which weighed on torrents with large
+  pieces.
+- With `encryption = "allow"` a peer that offers both an obfuscated and
+  a plain stream is given the plain one after the obfuscated handshake,
+  which spares the cipher. "prefer" and "require" are as before.
+- A torrent file saved from the web UI or the API is named after the
+  torrent.
+- Messages about a tracker that cannot be reached are plainer.
+- In the web UI, messages of the daemon begin with a capital letter and
+  are shown above an open dialog; Escape empties the search; a magnet
+  link without its metadata says "Not known yet" where sizes would be.
+
+### Fixed
+
+- A torrent in the v2 or hybrid format made of a directory that holds
+  one file of the directory's own name was read as a single file, and
+  could not be downloaded into the directory it was made of.
+- Web UI: a folder was renamed with the wrong path; a refused move
+  closed its form; a port below 1024 was sent to the daemon instead of
+  being refused in the dialog; marks stayed on torrents that had been
+  removed; and a number of places where text or controls were cut off,
+  overlapped or drawn out of shape, mostly at narrow and middling
+  widths (the sign-in box to tick, the toolbar beside the details, the
+  lists of labels and tokens, paths in the directory picker, the axis
+  of the rate history).
 
 ## 0.6.1
 

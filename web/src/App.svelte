@@ -114,6 +114,11 @@
   const torrentUnit = (count: number) => (count === 1 ? ' torrent' : ' torrents');
   const unlabelled = $derived(app.torrents.filter((t) => !t.label).length);
   const picked = $derived(app.torrents.filter((t) => marked.has(t.id)));
+  // A picked torrent that is gone, removed here or elsewhere, is picked no more.
+  $effect(() => {
+    const there = new Set(app.torrents.map((t) => t.id));
+    for (const id of marked) if (!there.has(id)) marked.delete(id);
+  });
 
   // A label that is no longer in use cannot stay the filter.
   $effect(() => {
@@ -584,7 +589,14 @@
       <header class="top">
         <label class="search">
           <Icon name="search" />
-          <input bind:this={searchInput} bind:value={query} type="search" placeholder="Search torrents" aria-label="Search torrents" />
+          <input
+            bind:this={searchInput}
+            bind:value={query}
+            type="search"
+            placeholder="Search torrents"
+            aria-label="Search torrents"
+            onkeydown={(event) => event.key === 'Escape' && (query = '')}
+          />
           <kbd>/</kbd>
         </label>
         <button class="rates" aria-label="Total transfer rates; show their history" title="Show the transfer history" onclick={() => (charting = true)}>
@@ -612,6 +624,23 @@
         </div>
       {:else}
         <div class="table">
+          <div class="order">
+            <label>
+              <span>Order</span>
+              <select aria-label="Order of the list" value={sortKey} onchange={(event) => ([sortKey, descending] = [event.currentTarget.value as SortKey, event.currentTarget.value !== 'name'])}>
+                <option value="added">Added</option>
+                <option value="name">Name</option>
+                <option value="size">Size</option>
+                <option value="progress">Progress</option>
+                <option value="down">Download rate</option>
+                <option value="up">Upload rate</option>
+                <option value="peers">Peers</option>
+              </select>
+            </label>
+            <button class="icon-btn" aria-label={descending ? 'Largest or latest first; turn the order round' : 'Smallest or earliest first; turn the order round'} onclick={() => (descending = !descending)}>
+              <Icon name={descending ? 'down' : 'up'} size={14} />
+            </button>
+          </div>
           <div class="head">
             {#snippet column(key: SortKey, label: string, cls = '')}
               <button class="{cls} {sortKey === key ? 'sorted' : ''}" onclick={() => sortBy(key)}>
@@ -809,6 +838,7 @@
   }
 
   .top.bulk {
+    flex-wrap: wrap;
     gap: 0.5rem;
     background: color-mix(in srgb, var(--sun) 7%, transparent);
   }
@@ -1113,6 +1143,33 @@
     }
   }
 
+  /* The order of the list where its headings have no room. */
+  .order {
+    display: none;
+    align-items: center;
+    gap: 0.4rem;
+    padding: 0.35rem 0.75rem;
+    border-bottom: 1px solid var(--line-soft);
+    color: var(--ink-dim);
+    font-size: 12px;
+  }
+
+  .order label {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  .order select {
+    height: 30px;
+    padding: 0 0.5rem;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--bg-sunk);
+    color: var(--ink);
+    font: inherit;
+  }
+
   @container main (max-width: 620px) {
     .table {
       --columns: minmax(0, 1fr) 3.4rem 5.5rem;
@@ -1120,6 +1177,28 @@
 
     .head {
       display: none;
+    }
+
+    .order {
+      display: flex;
+    }
+
+    /* The search on a row of its own; the rates and the button below it. */
+    .top {
+      flex-wrap: wrap;
+      gap: 0.6rem;
+      padding: 0.75rem;
+    }
+
+    .search {
+      flex: 1 1 100%;
+      max-width: none;
+    }
+
+    .rates {
+      flex: 1;
+      justify-content: flex-start;
+      margin: 0;
     }
   }
 
@@ -1143,13 +1222,20 @@
       padding: 0;
     }
 
-    .brand span,
-    .link {
+    .brand span {
       display: none;
+    }
+
+    /* The sign of the connection stays: its dot, and its word when it is down. */
+    .link:not(.down) {
+      font-size: 0;
+      gap: 0;
     }
 
     .foot {
       order: 1;
+      align-items: center;
+      gap: 0.4rem;
       margin: 0 0 0 auto;
       padding: 0;
     }
@@ -1169,8 +1255,14 @@
       padding: 0;
     }
 
+    /* Each kind on a row of its own, after its heading. */
+    nav h2 {
+      flex: none;
+      width: 3.2rem;
+    }
+
     .filters.labels {
-      flex: 1 1 0;
+      flex: 1 1 calc(100% - 4.2rem);
     }
 
     .filters li {

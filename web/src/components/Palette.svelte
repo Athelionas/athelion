@@ -155,8 +155,16 @@
     outline: none;
   }
 
+  input::placeholder {
+    text-overflow: ellipsis;
+  }
+
+  input {
+    text-overflow: ellipsis;
+  }
+
   ul {
-    max-height: min(26rem, 60vh);
+    max-height: min(31rem, 62vh);
     margin: 0;
     padding: 0.4rem;
     overflow-y: auto;

@@ -218,7 +218,16 @@
     overflow-wrap: anywhere;
   }
 
-  input {
+  input[type='checkbox'] {
+    flex: none;
+    width: 14px;
+    height: 14px;
+    margin: 0;
+    accent-color: var(--sun);
+    cursor: pointer;
+  }
+
+  input:not([type='checkbox']) {
     width: 100%;
     height: 38px;
     margin-bottom: 0.3rem;
@@ -234,7 +243,7 @@
     margin-top: 0.6rem;
   }
 
-  input:focus,
+  input:not([type='checkbox']):focus,
   textarea:focus {
     outline: none;
     border-color: var(--sun);
@@ -243,6 +252,7 @@
 
   .files {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 2px;
     max-height: 9rem;
     margin: 0 0 0.4rem;

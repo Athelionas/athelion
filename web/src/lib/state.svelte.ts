@@ -118,6 +118,9 @@ export async function signOut() {
 
 /** Runs an API action, then refreshes the list so the result shows at once. */
 /** Runs an action, reports its outcome and refreshes the list. Says whether it succeeded. */
+/** What the daemon says begins in lower case; what is shown is a sentence. */
+const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+
 export async function run(action: () => Promise<unknown>, done?: string): Promise<boolean> {
   try {
     await action();
@@ -126,7 +129,7 @@ export async function run(action: () => Promise<unknown>, done?: string): Promis
     return true;
   } catch (error) {
     if (error instanceof ApiError && error.status === 401) signedOut();
-    else toast('error', error instanceof Error ? error.message : 'The request failed.');
+    else toast('error', error instanceof Error ? sentence(error.message) : 'The request failed.');
     return false;
   }
 }

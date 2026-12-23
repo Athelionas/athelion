@@ -252,6 +252,11 @@
     renaming = path;
     renameTo = path;
   };
+  /** The path of a folder as the daemon knows it: with the torrent's own folder, which the list leaves out. */
+  const folderPath = (row: { dir: string; files: TorrentFile[] }) => {
+    const inside = row.files[0]?.path ?? row.dir;
+    return inside.slice(0, inside.length - shortPath(inside).length) + row.dir;
+  };
 
   /** Gives a file or a folder another path; the data goes along on disk. */
   async function rename(event: SubmitEvent) {
@@ -478,9 +483,9 @@
     event.preventDefault();
     const target = moveTo?.trim();
     if (!target) return;
-    moveTo = null;
     const wanted = id;
-    await run(() => api.relocate(wanted, target), 'Moved the data');
+    if (!(await run(() => api.relocate(wanted, target), 'Moved the data'))) return;
+    if (wanted === id) moveTo = null;
     if (wanted === id) detail = await api.detail(wanted).catch(() => detail);
   }
 
@@ -563,7 +568,7 @@
       <dl class="about">
         <dt>Pieces</dt>
         <dd class="mono">
-          {torrent.pieces_done} / {torrent.pieces_total}{#if detail}&nbsp;× {fmt.bytes(detail.piece_length)}{#if detail.v2}&nbsp;· BitTorrent v2{/if}{/if}
+          {#if !known && torrent.pieces_total === 0}Not known yet{:else}{torrent.pieces_done} / {torrent.pieces_total}{#if detail}&nbsp;× {fmt.bytes(detail.piece_length)}{#if detail.v2}&nbsp;· BitTorrent v2{/if}{/if}{/if}
         </dd>
         <dt>Label</dt>
         <dd>
@@ -606,7 +611,7 @@
           {/if}
         </dd>
         <dt>Size</dt>
-        <dd class="mono">{fmt.bytes(torrent.size)}</dd>
+        <dd class="mono">{known || torrent.size > 0 ? fmt.bytes(torrent.size) : 'Not known yet'}</dd>
         <dt>Downloaded</dt>
         <dd class="mono">{fmt.bytes(torrent.downloaded)}</dd>
         <dt>Added</dt>
@@ -660,7 +665,7 @@
             {/if}
           </dd>
         {/if}
-        {#if detail}
+        {#if detail && torrent.state !== 'metadata'}
           <dt>Torrent file</dt>
           <dd>
             <a class="text-btn" href={`/api/v1/torrents/${torrent.id}/file`} download={`${torrent.name}.torrent`}>Save with the current trackers</a>
@@ -724,13 +729,12 @@
         {/if}
         {#snippet renameForm(what: string)}
           <form class="rename" onsubmit={rename}>
-            <!-- svelte-ignore a11y_autofocus -->
             <input
               class="mono"
               type="text"
               spellcheck="false"
               autocomplete="off"
-              autofocus
+              {@attach focus}
               aria-label="The new path of the {what}"
               bind:value={renameTo}
               onkeydown={(event) => {
@@ -833,12 +837,12 @@
                   class="first rename-btn"
                   aria-label="Rename the folder {row.dir}"
                   title="Rename this folder, with everything in it"
-                  onclick={() => startRename(row.dir)}
+                  onclick={() => startRename(folderPath(row))}
                 >
                   <Icon name="edit" size={12} />
                 </button>
                 </div>
-                {#if renaming === row.dir}
+                {#if renaming === folderPath(row)}
                   {@render renameForm('folder')}
                 {/if}
                 <div class="meter" title="{fmt.bytes(row.done)} of {fmt.bytes(row.size)}">
@@ -850,7 +854,9 @@
             {/if}
           {/each}
         </ul>
-        {#if shownFiles.length === 0}
+        {#if detail.files.length === 0}
+          <p class="more">{torrent.state === 'metadata' ? 'The files are known once the metadata has been fetched.' : 'This torrent has no files.'}</p>
+        {:else if shownFiles.length === 0}
           <p class="more">No file matches.</p>
         {/if}
         {#if fileRows.length > filesShown}
@@ -1033,16 +1039,16 @@
               <li>
                 <div class="who">
                   <span class="mono address" title={seed.url}>{seed.url}</span>
-                  <button
-                    class="icon-btn danger drop"
-                    title="Remove this web seed"
-                    aria-label="Remove the web seed {seed.url}"
-                    onclick={() => editSeeds(webSeeds.filter((other) => other.url !== seed.url).map((other) => other.url), 'Removed the web seed')}
-                  >
-                    <Icon name="close" size={12} />
-                  </button>
                   <span class={['note', seed.state === 'fetching' || seed.state === 'idle' ? 'working' : '', seed.state === 'dropped' || seed.state === 'failing' ? 'failed' : '']}>{webSeedNote(seed)}</span>
                 </div>
+                <button
+                  class="icon-btn danger drop"
+                  title="Remove this web seed"
+                  aria-label="Remove the web seed {seed.url}"
+                  onclick={() => editSeeds(webSeeds.filter((other) => other.url !== seed.url).map((other) => other.url), 'Removed the web seed')}
+                >
+                  <Icon name="close" size={12} />
+                </button>
               </li>
             {/each}
           </ol>
@@ -1175,7 +1181,10 @@
 
   .buttons {
     display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
     gap: 0.5rem;
+    max-width: 100%;
     margin-top: 1.1rem;
   }
 
@@ -1434,11 +1443,20 @@
   .trackers li {
     align-items: center;
     justify-content: flex-start;
+    gap: 0.25rem;
   }
 
+  .trackers .tier,
+  .trackers .who {
+    margin-right: 0.4rem;
+  }
+
+  /* An address is read whole: it breaks rather than being cut. */
   .trackers .address {
     color: var(--ink);
     font-size: 12px;
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 
   .note {
@@ -1455,11 +1473,16 @@
     color: var(--err);
   }
 
+  /* Dim until wanted, but there: a finger has no way to hover. */
   .drop {
     flex: none;
     width: 24px;
     height: 24px;
-    opacity: 0;
+    opacity: 0.45;
+  }
+
+  .drop:disabled {
+    opacity: 0.2;
   }
 
   .trackers li:focus-within .drop,
@@ -1613,9 +1636,28 @@
     margin: 0.4rem 0 0.2rem;
   }
 
-  .rename input {
+  .files .rename input {
     flex: 1;
+    width: auto;
     min-width: 0;
+    height: 32px;
+    padding: 0 0.7rem;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--bg-sunk);
+    color: var(--ink);
+    font-size: 12px;
+    translate: none;
+    cursor: text;
+  }
+
+  .files .rename input:focus {
+    outline: none;
+    border-color: var(--sun);
+  }
+
+  .rename {
+    flex-wrap: wrap;
   }
 
   .tier {
@@ -1626,6 +1668,13 @@
   .more {
     margin: 0.5rem 0 0;
     color: var(--ink-dim);
+  }
+
+  /* Between a phone and a wide window the list keeps what it needs. */
+  @media (max-width: 1180px) {
+    aside {
+      width: 21rem;
+    }
   }
 
   @media (max-width: 820px) {
