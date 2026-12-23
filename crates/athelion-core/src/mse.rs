@@ -26,7 +26,9 @@ use crate::wire::HANDSHAKE_LEN;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Encryption {
-    /// Encrypted connections are accepted, but outgoing ones are plain.
+    /// Encrypted connections are accepted, but outgoing ones are plain,
+    /// and a peer that offers both gets the handshake obfuscated and
+    /// the stream after it plain. This costs the least processor time.
     Allow,
     /// Outgoing connections are tried encrypted first, then plain.
     #[default]
@@ -388,6 +390,10 @@ async fn respond(mut stream: Transport, theirs: &[u8; KEY_LEN], mode: Encryption
     let early = read_decrypted(&mut stream, &mut decrypt, usize::from(u16::from_be_bytes([length[0], length[1]]))).await?;
 
     let selected = match (offered & RC4 != 0, offered & PLAINTEXT != 0, mode) {
+        // Where obfuscation is only put up with, a peer that leaves the
+        // choice gets the plain stream after the handshake: the cipher
+        // costs more processor time than anything else in a transfer.
+        (true, true, Encryption::Allow) => PLAINTEXT,
         (true, _, _) => RC4,
         (false, true, Encryption::Allow | Encryption::Prefer) => PLAINTEXT,
         _ => return Err(refused("no acceptable encryption method offered")),

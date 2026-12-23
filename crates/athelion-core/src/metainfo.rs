@@ -695,8 +695,10 @@ fn files_v2(root: &Dict<'_>, info: &Dict<'_>, name: &str, piece_length: u32) -> 
     let tree = info.get("file tree").and_then(Value::as_dict).ok_or(Error::Missing("file tree"))?;
     let mut leaves = Vec::new();
     walk(tree, &mut Vec::new(), &mut leaves)?;
-    // A lone file at the top is the torrent itself, not a file in a directory.
-    let single = leaves.len() == 1 && leaves[0].0.len() == 1;
+    // A lone file at the top that bears the torrent's name is the torrent
+    // itself; under another name it is the one file of a directory, as
+    // the first version of the format tells the two apart.
+    let single = leaves.len() == 1 && leaves[0].0.len() == 1 && std::path::Path::new(&leaves[0].0[0]) == std::path::Path::new(name);
     let layers = root.get("piece layers").and_then(Value::as_dict);
     let piece = u64::from(piece_length);
     let empty_piece = empty_branch((piece_length as usize / V2_BLOCK).trailing_zeros());

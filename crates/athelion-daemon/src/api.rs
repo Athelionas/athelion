@@ -820,10 +820,10 @@ async fn torrent_file(State(state): State<AppState>, Path(id): Path<String>) -> 
         Err(response) => return response,
     };
     match state.manager.torrent_file(&parsed).await {
-        Ok((_, file)) => {
+        Ok((name, file)) => {
             let headers = [
                 (axum::http::header::CONTENT_TYPE, "application/x-bittorrent".to_owned()),
-                (axum::http::header::CONTENT_DISPOSITION, format!("attachment; filename=\"{}.torrent\"", auth::hex(&parsed))),
+                (axum::http::header::CONTENT_DISPOSITION, saved_as(&format!("{}.torrent", auth::hex(&parsed)), &name)),
             ];
             (headers, file).into_response()
         }
@@ -1085,13 +1085,27 @@ async fn drop_creation(State(state): State<AppState>, Path(id): Path<u64>) -> Re
     done(state.manager.drop_creation(id))
 }
 
+/// The value of `Content-Disposition` for a torrent file: a plain name
+/// for every client and, for those that read it (RFC 6266), the name of
+/// the torrent, whatever characters it has.
+fn saved_as(plain: &str, name: &str) -> String {
+    let mut encoded = String::new();
+    for byte in format!("{name}.torrent").bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => encoded.push(char::from(byte)),
+            _ => encoded.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    format!("attachment; filename=\"{plain}\"; filename*=UTF-8''{encoded}")
+}
+
 /// The torrent file a creation made.
 async fn creation_file(State(state): State<AppState>, Path(id): Path<u64>) -> Response {
     match state.manager.creation_file(id) {
-        Ok(file) => {
+        Ok((name, file)) => {
             let headers = [
                 (axum::http::header::CONTENT_TYPE, "application/x-bittorrent".to_owned()),
-                (axum::http::header::CONTENT_DISPOSITION, format!("attachment; filename=\"made-{id}.torrent\"")),
+                (axum::http::header::CONTENT_DISPOSITION, saved_as(&format!("made-{id}.torrent"), &name)),
             ];
             (headers, file.as_ref().clone()).into_response()
         }

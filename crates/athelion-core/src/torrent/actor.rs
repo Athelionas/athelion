@@ -67,7 +67,31 @@ pub(super) struct ActivePiece {
     /// that another failure can be attributed.
     owner: Option<SocketAddr>,
     blocks: Vec<BlockState>,
+    /// No block before this one is missing: where the search for a
+    /// block to ask for begins. Every block received asks for another,
+    /// and a piece of which all is asked for is passed over at once.
+    missing_from: usize,
     verifying: bool,
+}
+
+impl ActivePiece {
+    /// Takes the first block that nobody was asked for, if there is one.
+    fn take_missing(&mut self) -> Option<usize> {
+        let found = self.blocks[self.missing_from..].iter().position(|block| *block == BlockState::Missing).map(|at| at + self.missing_from);
+        if let Some(slot) = found {
+            self.blocks[slot] = BlockState::Requested;
+        }
+        self.missing_from = found.map_or(self.blocks.len(), |slot| slot + 1);
+        found
+    }
+
+    /// Makes a block one to ask for again, if it was asked for.
+    fn give_back(&mut self, slot: usize, even_if_there: bool) {
+        if even_if_there || self.blocks[slot] == BlockState::Requested {
+            self.blocks[slot] = BlockState::Missing;
+            self.missing_from = self.missing_from.min(slot);
+        }
+    }
 }
 
 pub(super) struct Peer {
@@ -705,6 +729,7 @@ impl Actor {
                         sources: vec![None; blocks],
                         owner: Some(WEB_SEED_OWNER),
                         blocks: vec![BlockState::Requested; blocks],
+                        missing_from: blocks,
                         verifying: false,
                     };
                     self.active.insert(index, piece);
@@ -779,7 +804,7 @@ impl Actor {
                             peer.send(Message::HashRequest(request.clone()));
                         }
                         let blocks = vec![BlockState::Done; sources.len()];
-                        self.active.insert(index, ActivePiece { buf: data, sources, owner: None, blocks, verifying: true });
+                        self.active.insert(index, ActivePiece { buf: data, sources, owner: None, blocks, missing_from: 0, verifying: true });
                         self.held.insert(index, Held { digests, asked, request, since: Instant::now() });
                     } else if self.suspects.len() < MAX_SUSPECT_PIECES || self.suspects.contains_key(&index) {
                         self.suspects.insert(index, sources.into_iter().zip(digests).collect());
@@ -898,7 +923,7 @@ impl Actor {
         debug!(index, ?wrong, "blocks of a failed piece are fetched again");
         let culprits = wrong.iter().filter_map(|block| piece.sources[*block]).collect();
         for block in wrong {
-            piece.blocks[block] = BlockState::Missing;
+            piece.give_back(block, true);
             piece.sources[block] = None;
         }
         piece.verifying = false;
@@ -1903,10 +1928,7 @@ pub(super) fn release(active: &mut HashMap<u32, ActivePiece>, blocks: &[Block], 
     active.retain(|_, piece| piece.verifying || piece.owner != Some(addr));
     for block in blocks {
         if let Some(piece) = active.get_mut(&block.index) {
-            let state = &mut piece.blocks[(block.begin / BLOCK_SIZE) as usize];
-            if *state == BlockState::Requested {
-                *state = BlockState::Missing;
-            }
+            piece.give_back((block.begin / BLOCK_SIZE) as usize, false);
         }
     }
 }
@@ -1914,10 +1936,7 @@ pub(super) fn release(active: &mut HashMap<u32, ActivePiece>, blocks: &[Block], 
 /// Makes one requested block available to be asked for again.
 pub(super) fn release_block(active: &mut HashMap<u32, ActivePiece>, block: Block) {
     if let Some(piece) = active.get_mut(&block.index) {
-        let state = &mut piece.blocks[(block.begin / BLOCK_SIZE) as usize];
-        if *state == BlockState::Requested {
-            *state = BlockState::Missing;
-        }
+        piece.give_back((block.begin / BLOCK_SIZE) as usize, false);
     }
 }
 
@@ -2069,8 +2088,7 @@ pub(super) fn pick(
         if piece.verifying || !peer_has.get(index) || piece.owner.is_some_and(|owner| owner != addr) {
             continue;
         }
-        if let Some(slot) = piece.blocks.iter().position(|b| *b == BlockState::Missing) {
-            piece.blocks[slot] = BlockState::Requested;
+        if let Some(slot) = piece.take_missing() {
             return Some(block_at(meta, index, slot));
         }
     }
@@ -2082,6 +2100,6 @@ pub(super) fn pick(
     let mut blocks = vec![BlockState::Missing; meta.data_len(index).div_ceil(BLOCK_SIZE) as usize];
     blocks[0] = BlockState::Requested;
     let sources = vec![None; blocks.len()];
-    active.insert(index, ActivePiece { buf: vec![0; len as usize], sources, owner: owner_of(index), blocks, verifying: false });
+    active.insert(index, ActivePiece { buf: vec![0; len as usize], sources, owner: owner_of(index), blocks, missing_from: 1, verifying: false });
     Some(block_at(meta, index, 0))
 }

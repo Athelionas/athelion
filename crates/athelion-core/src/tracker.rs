@@ -121,10 +121,10 @@ pub enum Error {
     #[error("tracker address is not public and the policy forbids it")]
     Blocked,
     /// The HTTP request failed or was answered with an error status.
-    #[error("HTTP error: {0}")]
+    #[error("the request failed: {0}")]
     Http(HttpError),
     /// A socket operation failed.
-    #[error("I/O error: {0}")]
+    #[error("{0}")]
     Io(#[from] std::io::Error),
     /// No answer came in time.
     #[error("tracker did not respond in time")]
@@ -170,6 +170,8 @@ fn cause(error: &reqwest::Error) -> String {
         (innermost, nested) = (next, true);
     }
     match nested {
+        // (The resolver's own words are those of a C library.)
+        true if innermost.to_string().contains("failed to lookup address information") => "the name of its host could not be found".to_owned(),
         true => innermost.to_string(),
         false if error.is_timeout() => "no answer in time".to_owned(),
         false => error.to_string().split(" for url (").next().unwrap_or_default().to_owned(),

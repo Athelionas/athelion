@@ -1524,7 +1524,8 @@ async fn selects_files_limits_rates_and_lists_peers() {
     let exported = daemon.send(Method::GET, &format!("/torrents/{id}/file"), cookie, Vec::new()).await;
     assert_eq!(exported.status(), StatusCode::OK);
     assert_eq!(exported.headers()["content-type"], "application/x-bittorrent");
-    assert_eq!(exported.headers()["content-disposition"].to_str().unwrap(), format!("attachment; filename=\"{id}.torrent\""));
+    let saved_as = exported.headers()["content-disposition"].to_str().unwrap().to_owned();
+    assert!(saved_as.starts_with(&format!("attachment; filename=\"{id}.torrent\"; filename*=UTF-8''")) && saved_as.ends_with(".torrent"), "{saved_as}");
     let exported = Metainfo::from_bytes(&exported.bytes().await.unwrap()).unwrap();
     assert_eq!((auth::hex(&exported.info_hash), exported.trackers), (id.clone(), vec![vec![dead.to_owned()]]));
     let absent = format!("/torrents/{}/file", "0".repeat(40));

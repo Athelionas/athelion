@@ -2378,7 +2378,9 @@ fn build_v2_torrent_of(files: &[(&str, Vec<u8>)], piece: usize, spoil: bool) -> 
     let (tree, layers) = v2_parts(files, piece, spoil);
     let mut out = b"d4:infod9:file tree".to_vec();
     out.extend(tree);
-    out.extend(format!("12:meta versioni2e4:name4:pack12:piece lengthi{piece}ee12:piece layers").bytes());
+    // A lone file is the torrent itself and gives it its name.
+    let name = if let [(only, _)] = files { only } else { "pack" };
+    out.extend(format!("12:meta versioni2e4:name{}:{name}12:piece lengthi{piece}ee12:piece layers", name.len()).bytes());
     out.extend(layers);
     out.push(b'e');
     out
@@ -2669,9 +2671,16 @@ fn reads_bittorrent_v2_torrents() {
     let without = [&bytes[..cut], b"e"].concat();
     assert_eq!(Metainfo::from_bytes(&without).unwrap_err().to_string(), "missing or mistyped field `piece layers`");
 
-    // A lone file is the torrent itself, not a file in a directory.
+    // A lone file that bears the torrent's name is the torrent itself,
+    // not a file in a directory.
     let lone = Metainfo::from_bytes(&build_v2_torrent(&files[3..], false)).unwrap();
     assert_eq!((lone.files.len(), lone.files[0].path.display().to_string(), lone.pieces.len()), (1, "tiny".to_owned(), 1));
+    // Under another name it is the one file of a directory.
+    let mut inside = build_v2_torrent(&files[3..], false);
+    let at = inside.windows(12).position(|w| w == b"4:name4:tiny").unwrap();
+    inside[at + 8..at + 12].copy_from_slice(b"pack");
+    let inside = Metainfo::from_bytes(&inside).unwrap();
+    assert_eq!((inside.files.len(), inside.files[0].path.display().to_string()), (1, "pack/tiny".to_owned()));
 }
 
 /// Torrents made by this crate in the second version of the format, alone

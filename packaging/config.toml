@@ -81,6 +81,9 @@ listen = "0.0.0.0:6881"
 # the protocol from simple traffic inspection; it is not strong encryption
 # and does not authenticate the peer.
 #   "allow"   accept obfuscated connections, connect in the clear
+#             (and send the data itself in the clear to a peer that
+#             leaves the choice: the cipher is what costs the most
+#             processor time at high rates)
 #   "prefer"  also try obfuscation first on outgoing connections
 #   "require" refuse every connection that is not obfuscated
 encryption = "prefer"

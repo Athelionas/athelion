@@ -3,7 +3,7 @@
 //! fetched or dropped, and on request added to seed from where the data is.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -249,11 +249,12 @@ impl Manager {
         creations.all.values().map(view).collect()
     }
 
-    /// The torrent file a creation made.
-    pub fn creation_file(&self, id: u64) -> Result<Arc<Vec<u8>>, Error> {
+    /// The torrent file a creation made, and the name of its data.
+    pub fn creation_file(&self, id: u64) -> Result<(String, Arc<Vec<u8>>), Error> {
         let creations = self.creations();
         let creation = creations.all.get(&id).ok_or(Error::NoSuchCreation)?;
-        creation.file.clone().ok_or(Error::CreationUnfinished)
+        let name = Path::new(&creation.view.path).file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        Ok((name, creation.file.clone().ok_or(Error::CreationUnfinished)?))
     }
 
     /// Forgets a creation; one that is under way stops reading.

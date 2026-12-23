@@ -510,6 +510,25 @@ mod tests {
     }
 
     #[test]
+    fn a_directory_of_one_file_stays_a_directory_in_every_format() {
+        let dir = scratch("one-inside");
+        std::fs::create_dir_all(dir.join("folder")).unwrap();
+        std::fs::write(dir.join("folder/one.bin"), vec![7u8; 40_000]).unwrap();
+        std::fs::write(dir.join("alone.bin"), vec![7u8; 40_000]).unwrap();
+        for format in [Format::V1, Format::V2, Format::Hybrid] {
+            let options = Options { format, ..Options::default() };
+            let read = |path: &Path| {
+                let bytes = create(path, &options, |_| ControlFlow::Continue(())).unwrap().bytes;
+                let meta = if format == Format::V1 { Metainfo::from_bytes(&bytes) } else { Metainfo::from_bytes_v2(&bytes) }.unwrap();
+                meta.files.iter().filter(|file| !file.padding).map(|file| file.path.to_str().unwrap().to_owned()).collect::<Vec<_>>()
+            };
+            assert_eq!(read(&dir.join("folder")), ["folder/one.bin"], "{format:?}");
+            assert_eq!(read(&dir.join("alone.bin")), ["alone.bin"], "{format:?}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn writes_the_second_version_and_both_at_once() {
         let dir = scratch("newer");
         let root = dir.join("set");
