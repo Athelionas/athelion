@@ -55,6 +55,8 @@ pub struct Storage {
     root: PathBuf,
     files: Vec<FileEntry>,
     open: Mutex<Handles>,
+    /// Whether room is set apart for the files that are wanted.
+    reserve: bool,
 }
 
 /// Open files by index, with whether each is writable, oldest first.
@@ -87,6 +89,15 @@ pub struct Found {
     pub modified: (i64, u32),
     /// Whether it is a directory.
     pub is_dir: bool,
+}
+
+/// Sets the room for a file of `length` bytes apart on the disk. A file
+/// system that cannot do that is used as it is.
+fn set_apart(place: &Entry, length: u64) -> io::Result<()> {
+    match fallocate(place.open(true, false, false)?, FallocateFlags::empty(), 0, length) {
+        Ok(()) | Err(Errno::OPNOTSUPP | Errno::NOSYS | Errno::INVAL) => Ok(()),
+        Err(error) => Err(io::Error::new(io::Error::from(error).kind(), format!("no room could be set apart for {}: {error}", place.path().display()))),
+    }
 }
 
 fn link_error(path: &Path) -> io::Error {
@@ -299,15 +310,7 @@ impl Storage {
                 place.open(true, true, false)?.set_len(entry.length)?;
             }
             if reserve && entry.length > 0 && !unwanted.contains(&index) {
-                match fallocate(place.open(true, false, false)?, FallocateFlags::empty(), 0, entry.length) {
-                    Ok(()) | Err(Errno::OPNOTSUPP | Errno::NOSYS | Errno::INVAL) => {}
-                    Err(error) => {
-                        return Err(io::Error::new(
-                            io::Error::from(error).kind(),
-                            format!("no room could be set apart for {}: {error}", place.path().display()),
-                        ));
-                    }
-                }
+                set_apart(&place, entry.length)?;
             }
         }
         let presence = match (all_exact, any_data) {
@@ -316,7 +319,7 @@ impl Storage {
             (false, false) => Presence::Fresh,
         };
         let open = Mutex::new(Handles { aside, ..Handles::default() });
-        Ok((Storage { root: root.to_owned(), files: meta.files.clone(), open }, presence))
+        Ok((Storage { root: root.to_owned(), files: meta.files.clone(), open, reserve }, presence))
     }
 
     /// Puts a file that was kept out of sight in its place, because it is
@@ -337,6 +340,10 @@ impl Storage {
         Entry::find(&self.root, &hidden, false)?.rename(&place)?;
         open.aside[index] = false;
         remove_empty_above(&self.root, &hidden);
+        // Wanted now, it has its room like the files wanted from the start.
+        if self.reserve && self.files[index].length > 0 {
+            set_apart(&place, self.files[index].length)?;
+        }
         Ok(())
     }
 
@@ -582,7 +589,18 @@ mod tests {
         assert!(wanted >= 300_000 || wanted == other, "{wanted} {other}");
         assert!(other < 300_000);
         // Asking again changes nothing.
-        assert_eq!(Storage::open_with(&dir, &layout, &[1], true).unwrap().1, Presence::Intact);
+        let (storage, presence) = Storage::open_with(&dir, &layout, &[1], true).unwrap();
+        assert_eq!(presence, Presence::Intact);
+        // A file that is wanted later has its room when it is brought out.
+        storage.bring_out(1).unwrap();
+        let later = blocks(1, false);
+        assert!(later >= 300_000 || later == wanted, "{later} {wanted}");
+        // Without the setting it has none.
+        let plain = temp_dir("reserve-not");
+        let (storage, _) = Storage::open_with(&plain, &layout, &[1], false).unwrap();
+        storage.bring_out(1).unwrap();
+        assert!(std::fs::metadata(plain.join(&layout.files[1].path)).unwrap().blocks() * 512 < 300_000);
+        std::fs::remove_dir_all(plain).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -12,9 +12,17 @@
 # formatting, runs clippy, builds the documentation of the library and the
 # release with the web UI, and runs the tests: those of the workspace, and
 # those of the web UI, its screens in a headless Chromium against the
-# daemon just built. No test may be skipped.
+# daemon just built. No test may be skipped. With `--coverage` it also
+# reports the line coverage of the tests of the workspace, for which
+# rustup downloads the `llvm-tools` component and the tests are built and
+# run once more.
 set -euo pipefail
-[[ $# -eq 0 ]] || { sed -n '2,15s/^# \{0,1\}//p' "$0" >&2; exit 2; }
+coverage=
+case ${1:-} in
+    '') ;;
+    --coverage) coverage=1 ;;
+    *) sed -n '2,18s/^# \{0,1\}//p' "$0" >&2; exit 2 ;;
+esac
 cd "$(dirname "$(dirname "$(realpath "$0")")")"
 
 pacman -Syu --noconfirm --needed base-devel git rustup nodejs pnpm chromium iproute2
@@ -58,3 +66,8 @@ if ! grep -q -E '^(#|ℹ) skipped 0$' web-test.log || ! grep -q -E '^(#|ℹ) fai
     exit 1
 fi
 rm web-test.log
+if [[ -n $coverage ]]; then
+    step "line coverage of the tests"
+    rustup component add llvm-tools
+    tools/coverage.sh
+fi

@@ -190,6 +190,18 @@ async fn renames_files_and_directories_through_the_api() {
     std::fs::File::options().write(true).open(&small).unwrap().set_modified(written).unwrap();
     let contents = [contents[0].clone(), contents[1].clone(), ("sub/c.bin", vec![9u8; 100])];
 
+    // Where another torrent keeps a file nothing is put, though that
+    // torrent is paused and has made nothing yet.
+    let mut waiting = b"d4:infod6:lengthi5e4:name9:other.bin12:piece lengthi16384e6:pieces20:".to_vec();
+    waiting.extend_from_slice(&[0xab; 20]);
+    waiting.extend_from_slice(b"ee");
+    let other = auth::hex(&Metainfo::from_bytes(&waiting).unwrap().info_hash);
+    assert_eq!(daemon.send(Method::POST, "/torrents?paused=true", cookie, waiting).await.status(), StatusCode::CREATED);
+    assert!(!downloads.join("other.bin").exists());
+    assert_eq!(rename("pack/a.bin", "other.bin").await.status(), StatusCode::CONFLICT);
+    assert_eq!(paths().await, ["pack/a.bin", "pack/sub/b.bin", "pack/sub/c.bin"]);
+    assert_eq!(daemon.send(Method::DELETE, &format!("/torrents/{other}"), cookie, Vec::new()).await.status(), StatusCode::NO_CONTENT);
+
     // One file.
     assert_eq!(rename("pack/sub/b.bin", "pack/sub/renamed.bin").await.status(), StatusCode::NO_CONTENT);
     assert_eq!(paths().await, ["pack/a.bin", "pack/sub/renamed.bin", "pack/sub/c.bin"]);
@@ -639,6 +651,15 @@ async fn adds_the_torrent_files_put_in_a_watched_directory() {
     assert_eq!(manager.list().len(), 1);
     watch.look(&manager, &watched).await;
     assert_eq!(manager.list().len(), 2);
+
+    // A magnet link in a file named for it is added too; what is no link is refused.
+    std::fs::write(watched.join("mock.magnet"), "\n  magnet:?xt=urn:btih:cccccccccccccccccccccccccccccccccccccccc&dn=mock-link  \nnot read\n").unwrap();
+    std::fs::write(watched.join("empty.magnet"), "\n").unwrap();
+    watch.look(&manager, &watched).await;
+    watch.look(&manager, &watched).await;
+    assert_eq!(manager.list().len(), 3);
+    assert!(manager.list().iter().any(|torrent| torrent.id == "c".repeat(40)));
+    assert!(watched.join("mock.magnet.added").exists() && watched.join("empty.magnet.refused").exists());
 
     manager.shutdown().await;
     std::fs::remove_dir_all(&dir).unwrap();

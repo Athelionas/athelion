@@ -2077,6 +2077,60 @@ async fn closes_connections_beyond_a_lowered_limit() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A peer passes on this host's own address, as others see it, for that
+/// of a peer. Told by the relay that the address is ours, we do not ask
+/// for a rendezvous with it again.
+#[tokio::test(flavor = "multi_thread")]
+async fn asks_for_no_rendezvous_with_itself_twice() {
+    let data = payload();
+    let meta = Metainfo::from_bytes(&build_torrent(&data, None)).unwrap();
+    let dir = temp_dir("no_rendezvous_with_itself");
+    let session = local_session().await;
+    let torrent = start(&session, &meta, &dir, Vec::new());
+    let mut watching = torrent.progress();
+    watching.wait_for(|p| p.state == State::Downloading).await.unwrap();
+    let addr: SocketAddr = ([127, 0, 0, 1], session.port()).into();
+
+    // What stands for our address from outside: nothing listens on its
+    // TCP port, and what arrives on its UDP port is turned away.
+    let outside = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let port = outside.local_addr().unwrap().port();
+    let refuse = async || {
+        let mut packet = [0u8; 64];
+        let (_, from) = outside.recv_from(&mut packet).await.unwrap();
+        let mut reset = [0u8; 20];
+        (reset[0], reset[2], reset[3]) = (0x31, packet[2], packet[3]);
+        outside.send_to(&reset, from).await.unwrap();
+    };
+    let mut relay = dial_with_extensions(addr, meta.info_hash, *b"-XX0000-relay0000000", "d1:md12:ut_holepunchi7ee1:pi40001ee".into()).await;
+    watching.wait_for(|p| p.peers == 1).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let named = |_: bool| {
+        let mut message = b"d5:added6:".to_vec();
+        message.extend([127, 0, 0, 1]);
+        message.extend(port.to_be_bytes());
+        message.extend(b"7:added.f1:\x08e");
+        Message::Extended { id: 2, payload: message }
+    };
+    wire::write_message(&mut relay, &named(false)).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), refuse()).await.expect("our address is tried");
+    assert_eq!(next_extended(&mut relay, 7).await, holepunch(0, port, 0), "the relay is asked");
+    // The relay knows us by that address: there is nobody to bring us together with.
+    wire::write_message(&mut relay, &Message::Extended { id: 3, payload: holepunch(2, port, 4) }).await.unwrap();
+    // Named by another peer, the address may be tried again, since anyone
+    // may be there by now; but no peer is asked for a rendezvous with it.
+    let mut second = dial_with_extensions(addr, meta.info_hash, *b"-XX0000-relay0000001", "d1:md12:ut_holepunchi7ee1:pi40002ee".into()).await;
+    watching.wait_for(|p| p.peers == 2).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    wire::write_message(&mut second, &named(false)).await.unwrap();
+    let tried = tokio::time::timeout(Duration::from_secs(12), refuse()).await.is_ok();
+    let again = tokio::time::timeout(Duration::from_secs(2), next_extended(&mut second, 7)).await;
+    assert!(again.is_err(), "tried again: {tried}; {again:?}");
+
+    drop(torrent);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Two peers hear of each other at about the same time, and each tries
 /// the other at once. The word to connect, which the other's request
 /// brought about, finds our own attempt still under way: the way is
@@ -2396,6 +2450,9 @@ async fn joins_both_swarms_of_a_torrent_with_both_kinds_of_hashes() {
     };
     let answer = tokio::time::timeout(Duration::from_secs(10), answer).await.unwrap().expect("the hashes of the two pieces");
     assert_eq!((&answer[..48], answer.len()), (&request[..], 48 + 64));
+    // The list of peers says which of them are of that other swarm.
+    let listed = seed.peers().await;
+    assert!(!listed.is_empty() && listed.iter().all(|peer| peer.other_swarm), "{listed:?}");
     drop(asking);
     seed.stop().await;
 
@@ -2471,10 +2528,13 @@ fn reads_bittorrent_v2_torrents() {
 async fn downloads_the_newer_torrents_this_crate_makes() {
     use athelion_core::create::{Format, Options as Making, create};
     let seed_dir = temp_dir("made-seed");
-    let contents: [(&str, Vec<u8>); 3] = [
+    // Among them files without data, which a torrent names all the same.
+    let contents: [(&str, Vec<u8>); 5] = [
         ("a.bin", (0..150_000u32).map(|i| (i % 251) as u8).collect()),
+        ("b.none", Vec::new()),
         ("deep/b.bin", (0..70_001u32).map(|i| (i % 241) as u8).collect()),
         ("small", vec![9u8; 77]),
+        ("z.none", Vec::new()),
     ];
     for (path, data) in &contents {
         let path = seed_dir.join("made").join(path);
@@ -2482,9 +2542,14 @@ async fn downloads_the_newer_torrents_this_crate_makes() {
         std::fs::write(path, data).unwrap();
     }
     let make = |format| create(&seed_dir.join("made"), &Making { format, piece_length: Some(32 * 1024), ..Making::default() }, |_, _| {}).unwrap();
-    let (newer, both) = (make(Format::V2), make(Format::Hybrid));
-    let readings = [Metainfo::from_bytes(&newer).unwrap(), Metainfo::from_bytes(&both).unwrap(), Metainfo::from_bytes_v2(&both).unwrap()];
-    assert_eq!(readings.iter().map(Metainfo::is_v2).collect::<Vec<_>>(), [true, false, true]);
+    let (older, newer, both) = (make(Format::V1), make(Format::V2), make(Format::Hybrid));
+    let readings = [
+        Metainfo::from_bytes(&newer).unwrap(),
+        Metainfo::from_bytes(&both).unwrap(),
+        Metainfo::from_bytes_v2(&both).unwrap(),
+        Metainfo::from_bytes(&older).unwrap(),
+    ];
+    assert_eq!(readings.iter().map(Metainfo::is_v2).collect::<Vec<_>>(), [true, false, true, false]);
     for (number, meta) in readings.iter().enumerate() {
         let seed_session = local_session().await;
         let mut seed = start(&seed_session, meta, &seed_dir, Vec::new());

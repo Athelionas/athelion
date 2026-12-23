@@ -276,6 +276,10 @@ pub struct PeerInfo {
     pub choking_them: bool,
     /// Whether the peer is interested in pieces we have.
     pub peer_interested: bool,
+    /// For a torrent with both kinds of hashes: whether the peer knows it
+    /// by the info-hash that is not the torrent's identity here, and so
+    /// belongs to its other swarm.
+    pub other_swarm: bool,
 }
 
 /// The pieces needed for every file except the `unwanted` ones. A piece
@@ -969,6 +973,9 @@ struct Actor {
     awaiting: HashMap<SocketAddr, Instant>,
     /// Peers that asked for a rendezvous with us, and when we were told.
     returning: HashMap<SocketAddr, Instant>,
+    /// Addresses that a peer said are its own name for us: what other
+    /// peers pass on as a peer is then this host, as they see it.
+    ourselves: HashSet<SocketAddr>,
     /// Seeds let go when the selected files were complete.
     seeds: Vec<SocketAddr>,
     /// Where peers that had everything can be reached: while this torrent
@@ -1118,6 +1125,7 @@ async fn run(
         introduced: HashMap::new(),
         awaiting: HashMap::new(),
         returning: HashMap::new(),
+        ourselves: HashSet::new(),
         seeds: Vec::new(),
         full: HashSet::new(),
         suspects: HashMap::new(),
@@ -1583,6 +1591,7 @@ impl Actor {
                     interested: peer.interested,
                     choking_them: peer.choking_them,
                     peer_interested: peer.peer_interested,
+                    other_swarm: peer.other,
                 });
                 let _ = reply.send(peers.collect());
             }
@@ -1861,6 +1870,11 @@ impl Actor {
         if self.complete() || !self.shared.holepunch() {
             return;
         }
+        // Not for a peer that is connected after all, having come by
+        // itself, nor for this host under the address others know it by.
+        if self.connected_to(&addr) || self.ourselves.contains(&addr) {
+            return;
+        }
         let Some(peer) = self.peers.get(&relay) else { return };
         let Some(id) = peer.ext_holepunch else { return };
         self.awaiting.retain(|_, since| since.elapsed() < RENDEZVOUS_PATIENCE);
@@ -1935,6 +1949,10 @@ impl Actor {
             Holepunch::Error(target, code) => {
                 debug!(%target, code, "a rendezvous could not be arranged");
                 self.awaiting.remove(&target);
+                // The address is our own, as that peer sees us.
+                if code == ext::HOLEPUNCH_NO_SELF && self.ourselves.len() < MAX_OUTGOING {
+                    self.ourselves.insert(target);
+                }
             }
         }
     }

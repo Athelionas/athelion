@@ -109,6 +109,7 @@ fn main() -> ExitCode {
             eprintln!("                       | alt schedule [add] <HH:MM> <HH:MM> [<days>] | alt schedule off");
             eprintln!("                       | export <id> [<file>]");
             eprintln!("                       | bans | ban <address | range> | unban <address | range>");
+            eprintln!("                       | log [--warnings]");
             eprintln!("         limits are in KiB per second, 0 for none; file numbers are given like 0,3-5");
             eprintln!("         with ATHELION_URL (default http://127.0.0.1:8080), ATHELION_TOKEN_FILE or ATHELION_TOKEN,");
             eprintln!("         and ATHELION_CA_FILE for a certificate that is not publicly trusted");

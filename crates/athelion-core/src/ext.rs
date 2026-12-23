@@ -125,6 +125,9 @@ pub(crate) fn holepunch_message(id: u8, message: Holepunch) -> Message {
     Message::Extended { id, payload }
 }
 
+/// Reads a hole punching message. The error code that ends it is left
+/// out by other clients where there is no error (libtorrent does), so a
+/// message that ends with the port is taken too, unless it is an error.
 pub(crate) fn parse_holepunch(payload: &[u8]) -> Option<Holepunch> {
     let (&kind, &family) = (payload.first()?, payload.get(1)?);
     let (ip, rest): (IpAddr, &[u8]) = match family {
@@ -133,12 +136,15 @@ pub(crate) fn parse_holepunch(payload: &[u8]) -> Option<Holepunch> {
         _ => return None,
     };
     let port = u16::from_be_bytes(rest.get(..2)?.try_into().ok()?);
-    let code = u32::from_be_bytes(rest.get(2..6)?.try_into().ok()?);
+    let code = match rest.len() {
+        2 => None,
+        _ => Some(u32::from_be_bytes(rest.get(2..6)?.try_into().ok()?)),
+    };
     let addr = SocketAddr::new(ip.to_canonical(), port);
     match kind {
         0 => Some(Holepunch::Rendezvous(addr)),
         1 => Some(Holepunch::Connect(addr)),
-        2 => Some(Holepunch::Error(addr, code)),
+        2 => Some(Holepunch::Error(addr, code?)),
         _ => None,
     }
 }
@@ -263,9 +269,16 @@ mod tests {
         }
         let (_, bytes) = payload(holepunch_message(9, Holepunch::Connect(v4)));
         assert_eq!(bytes, [1, 0, 192, 0, 2, 7, 0x1a, 0xe1, 0, 0, 0, 0]);
-        for bad in [&bytes[..11], &[3, 0, 192, 0, 2, 7, 0x1a, 0xe1, 0, 0, 0, 0][..], &[1, 2, 192, 0, 2, 7, 0x1a, 0xe1, 0, 0, 0, 0][..], &[][..]] {
+        for bad in [&bytes[..11], &bytes[..7], &[3, 0, 192, 0, 2, 7, 0x1a, 0xe1, 0, 0, 0, 0][..], &[1, 2, 192, 0, 2, 7, 0x1a, 0xe1, 0, 0, 0, 0][..], &[][..]] {
             assert_eq!(parse_holepunch(bad), None, "{bad:?}");
         }
+        // As libtorrent writes them: without the code where there is no error.
+        assert_eq!(parse_holepunch(&bytes[..8]), Some(Holepunch::Connect(v4)));
+        assert_eq!(parse_holepunch(&[0, 0, 192, 0, 2, 7, 0x1a, 0xe1]), Some(Holepunch::Rendezvous(v4)));
+        let (_, long) = payload(holepunch_message(9, Holepunch::Rendezvous(v6)));
+        assert_eq!(parse_holepunch(&long[..20]), Some(Holepunch::Rendezvous(v6)));
+        // An error says which.
+        assert_eq!(parse_holepunch(&[2, 0, 192, 0, 2, 7, 0x1a, 0xe1]), None);
     }
 
     #[test]

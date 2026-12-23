@@ -33,7 +33,8 @@ allowed_dirs = []
 #reserve_space = false
 # A directory watched for torrent files. A file named *.torrent that is put
 # there is added with the defaults and then renamed to *.torrent.added, or
-# to *.torrent.refused with the reason in the log; nothing is deleted.
+# to *.torrent.refused with the reason in the log; nothing is deleted. A
+# file named *.magnet that holds a magnet link on a line is treated alike.
 # Whoever may write to this directory can add torrents without signing in,
 # so give that permission as carefully as an API token. The service needs
 # write permission here too, for the renaming.

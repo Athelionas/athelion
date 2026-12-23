@@ -176,7 +176,15 @@ pub fn create(path: &Path, options: &Options, mut progress: impl FnMut(u64, u64)
     // it has more than one.
     let mut trees: Vec<([u8; 32], Vec<[u8; 32]>)> = Vec::new();
     let mut padding: Vec<u64> = Vec::new();
+    // The last file that has data: none after it needs the run filled up.
+    let last = files.iter().rposition(|file| file.2 > 0).unwrap_or(0);
     for (number, (at, _, length)) in files.iter().enumerate() {
+        // A file without data is named and takes no place among the pieces.
+        if *length == 0 {
+            trees.push(([0; 32], Vec::new()));
+            padding.push(0);
+            continue;
+        }
         let mut file = File::open(at).map_err(io(at))?;
         let mut left = *length;
         let mut blocks: Vec<[u8; 32]> = Vec::new();
@@ -226,14 +234,14 @@ pub fn create(path: &Path, options: &Options, mut progress: impl FnMut(u64, u64)
             });
             // Each file begins with a piece.
             let short = if in_piece > 0 { piece_length as usize - in_piece } else { 0 };
-            if older && number + 1 < files.len() && short > 0 {
+            if older && number < last && short > 0 {
                 hasher.update(vec![0u8; short]);
                 pieces.extend_from_slice(&hasher.finalize_reset());
                 padding.push(short as u64);
             } else {
                 padding.push(0);
             }
-            if number + 1 < files.len() {
+            if number < last {
                 in_piece = 0;
             }
         }
@@ -264,10 +272,14 @@ pub fn create(path: &Path, options: &Options, mut progress: impl FnMut(u64, u64)
     if newer {
         let mut tree: BTreeMap<Vec<u8>, Item> = BTreeMap::new();
         for ((_, inside, length), (root, layer)) in files.iter().zip(&trees) {
-            let leaf = Item::dict([("length", Item::Int(*length as i64)), ("pieces root", Item::bytes(root))]);
+            // A file without data has no tree and so no root.
+            let leaf = match length {
+                0 => Item::dict([("length", Item::Int(0))]),
+                _ => Item::dict([("length", Item::Int(*length as i64)), ("pieces root", Item::bytes(root))]),
+            };
             let own = [name.clone()];
             plant(&mut tree, if single { &own } else { inside }, Item::dict([("", leaf)]));
-            if !layer.is_empty() {
+            if *length > 0 && !layer.is_empty() {
                 layers.insert(root.to_vec(), Item::Bytes(layer.concat()));
             }
         }
@@ -330,7 +342,7 @@ fn collect(dir: &Path, inside: &mut Vec<String>, files: &mut Vec<(PathBuf, Vec<S
         inside.push(name);
         if metadata.is_dir() {
             collect(&path, inside, files)?;
-        } else if metadata.is_file() && metadata.len() > 0 {
+        } else if metadata.is_file() {
             if files.len() == MAX_FILES {
                 return Err(Error::TooManyFiles);
             }
@@ -391,6 +403,41 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Files without data are named in every format, and take no place
+    /// among the pieces: the torrent is of the directory as it is.
+    #[test]
+    fn names_the_files_without_data() {
+        let dir = scratch("empties");
+        let root = dir.join("pack");
+        std::fs::create_dir_all(root.join("m")).unwrap();
+        std::fs::write(root.join("a"), vec![1u8; 20_000]).unwrap();
+        std::fs::write(root.join("b"), b"").unwrap();
+        std::fs::write(root.join("m/none"), b"").unwrap();
+        std::fs::write(root.join("n"), vec![2u8; 30_000]).unwrap();
+        std::fs::write(root.join("z"), b"").unwrap();
+        let named = |meta: &Metainfo| -> Vec<(String, u64)> {
+            let files = meta.files.iter().filter(|file| !file.padding);
+            files.map(|file| (file.path.to_str().unwrap().to_owned(), file.length)).collect()
+        };
+        let expected: Vec<(String, u64)> =
+            [("pack/a", 20_000), ("pack/b", 0), ("pack/m/none", 0), ("pack/n", 30_000), ("pack/z", 0)].map(|(path, length)| (path.to_owned(), length)).into();
+        let plain = Metainfo::from_bytes(&create(&root, &Options::default(), |_, _| {}).unwrap()).unwrap();
+        assert_eq!((named(&plain), plain.total_length), (expected.clone(), 50_000));
+        for format in [Format::V2, Format::Hybrid] {
+            let torrent = create(&root, &Options { format, ..Options::default() }, |_, _| {}).unwrap();
+            let meta = Metainfo::from_bytes(&torrent).unwrap();
+            assert_eq!(named(&meta), expected, "{format:?}");
+            // One file of data is followed by another: only the first is filled up to a piece.
+            let pads = meta.files.iter().filter(|file| file.padding).count();
+            assert_eq!(pads, usize::from(format == Format::Hybrid), "{format:?}");
+        }
+        // Without any data there is nothing to make a torrent of.
+        std::fs::remove_file(root.join("a")).unwrap();
+        std::fs::remove_file(root.join("n")).unwrap();
+        assert!(matches!(create(&root, &Options::default(), |_, _| {}), Err(Error::Empty)));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn makes_a_torrent_of_a_directory_in_the_order_of_its_paths() {
         let dir = scratch("many");
@@ -404,7 +451,7 @@ mod tests {
         let meta = Metainfo::from_bytes(&torrent).unwrap();
         assert_eq!((meta.name.as_str(), meta.total_length, meta.piece_length), ("album", 40_000, MIN_PIECE_LENGTH));
         let paths: Vec<String> = meta.files.iter().map(|file| file.path.to_str().unwrap().to_owned()).collect();
-        assert_eq!(paths, ["album/a", "album/b/two"], "sorted, without the empty file and the link");
+        assert_eq!(paths, ["album/a", "album/b/two", "album/empty"], "sorted, with the empty file and without the link");
         // The pieces run across the files.
         let mut whole = vec![1u8; 20_000];
         whole.extend(vec![2u8; 20_000]);

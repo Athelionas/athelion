@@ -101,6 +101,8 @@ pub async fn run(command: &[&str]) -> Outcome<()> {
         ["alt", "schedule", ref period @ ..] if (1..=3).contains(&period.len()) => daemon.schedule(period, false).await,
         ["alt", ref change @ ..] if change.len() <= 2 => daemon.alternative(change).await,
         ["bans"] => daemon.bans().await,
+        ["log"] => daemon.log(false).await,
+        ["log", "--warnings"] => daemon.log(true).await,
         ["ban", address] => daemon.ban(address, true).await,
         ["unban", address] => daemon.ban(address, false).await,
         ["remove", id] => daemon.remove(id, false).await,
@@ -375,13 +377,14 @@ impl Daemon {
         let peers = self.json(Method::GET, &format!("/torrents/{id}/peers"), None).await?;
         for peer in peers.as_array().into_iter().flatten() {
             println!(
-                "{:<45}  {:>5.1}%  {}  down {:>10}  up {:>10}  {}",
+                "{:<45}  {:>5.1}%  {}  down {:>10}  up {:>10}  {}{}",
                 printable(peer["address"].as_str().unwrap_or_default()),
                 100.0 * peer["progress"].as_f64().unwrap_or(0.0),
                 if peer["outgoing"] == true { "out" } else { "in " },
                 bytes(peer["downloaded"].as_u64().unwrap_or(0)),
                 bytes(peer["uploaded"].as_u64().unwrap_or(0)),
                 printable(peer["client"].as_str().unwrap_or_default()),
+                if peer["other_swarm"] == true { "  (other swarm)" } else { "" },
             );
         }
         if peers.as_array().is_none_or(Vec::is_empty) {
@@ -882,6 +885,29 @@ impl Daemon {
     }
 
     /// The addresses and ranges no peer connection is made with.
+    /// What the daemon logged since it started, oldest first; with
+    /// `warnings`, its warnings and errors alone.
+    async fn log(&self, warnings: bool) -> Outcome<()> {
+        let lines = self.json(Method::GET, "/log", None).await?;
+        let lines = lines.as_array().map(Vec::as_slice).unwrap_or_default();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs());
+        let mut shown = 0;
+        for line in lines.iter().filter(|line| !warnings || line["level"] != "info") {
+            let age = match now.saturating_sub(line["at"].as_u64().unwrap_or(now)) {
+                seconds @ ..120 => format!("{seconds} s ago"),
+                seconds @ ..7200 => format!("{} min ago", seconds / 60),
+                seconds @ ..172_800 => format!("{} h ago", seconds / 3600),
+                seconds => format!("{} d ago", seconds / 86_400),
+            };
+            println!("{age:>11}  {:<7}  {}", line["level"].as_str().unwrap_or("?"), printable(line["text"].as_str().unwrap_or("")));
+            shown += 1;
+        }
+        if shown == 0 {
+            println!("{}", if warnings { "no warnings and no errors since the daemon started" } else { "nothing was logged" });
+        }
+        Ok(())
+    }
+
     async fn bans(&self) -> Outcome<()> {
         let bans = self.json(Method::GET, "/bans", None).await?;
         let bans = bans.as_array().map(Vec::as_slice).unwrap_or_default();

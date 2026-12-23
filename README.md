@@ -26,7 +26,7 @@ UI embedded in it, and a command-line tool.
 
 ## Status
 
-Version 0.5.3: the version is below 1.0, and
+Version 0.6.0: the version is below 1.0, and
 [CHANGELOG.md](CHANGELOG.md) says what each release changes. The tests of
 the workspace and of the web UI pass on Linux 7.3, and transfers were tried
 in both directions against libtorrent, an independent implementation. Not
@@ -159,8 +159,8 @@ other x86-64 distributions with glibc an archive of the programs with the
 unit, the settings file and the installation notes:
 
 ```sh
-gh attestation verify athelion-0.5.3-1-x86_64.pkg.tar.zst --repo Athelionas/athelion
-pacman -U athelion-0.5.3-1-x86_64.pkg.tar.zst
+gh attestation verify athelion-0.6.0-1-x86_64.pkg.tar.zst --repo Athelionas/athelion
+pacman -U athelion-0.6.0-1-x86_64.pkg.tar.zst
 ```
 
 These files are built from the tag by the repository's release workflow
@@ -187,7 +187,7 @@ pacman -U athelion-*.pkg.tar.zst
 A release is built from its tag, with the release's own version number:
 
 ```sh
-git clone --branch v0.5.3 https://github.com/Athelionas/athelion.git
+git clone --branch v0.6.0 https://github.com/Athelionas/athelion.git
 cd athelion
 packaging/aur.sh https://github.com/Athelionas/athelion.git
 cd packaging/aur
@@ -260,6 +260,8 @@ first start, remote access, the firewall and file locations.
 cargo test --workspace           # the library, the daemon and the command-line tool
 pnpm --dir web test              # the web UI: its logic, and its screens in a headless Chromium
 podman run --rm --cap-add NET_ADMIN -v "$PWD":/work:O docker.io/library/archlinux:base-devel /work/tools/ci.sh
+harness/run.sh units             # the systemd unit, in a virtual machine (needs KVM, QEMU and podman)
+tools/coverage.sh                # line coverage of the tests (needs the llvm-tools component)
 ```
 
 The tests of the library run whole transfers between sessions on loopback:
@@ -270,10 +272,20 @@ in a headless Chromium against a daemon built with the UI
 (`ATHELION_DAEMON` names it); they are skipped where there is no Chromium.
 No test needs privileges or a network beyond loopback.
 
+`harness/run.sh units` boots a virtual machine without a network device
+and tests the unit as the package installs it, under systemd and inside
+its sandbox: the daemon runs as its own user without capabilities, its
+API is guarded and not reachable from outside, it takes a torrent from a
+peer in a network namespace and gives it back, refuses a directory that
+is not allowed, takes a new password while it runs, keeps its torrents
+over a restart, and logs no complaint.
+
 Every commit on `main` is checked by `.github/workflows/ci.yml`: the web
 UI's types and build, formatting, clippy, the documentation of the library,
-the release build and every test, in a fresh Arch Linux container
-(`tools/ci.sh`, which runs the same locally, as the last line above).
+the release build, every test and their line coverage, in a fresh Arch
+Linux container (`tools/ci.sh`, which runs the same locally, as above),
+and then the unit in the virtual machine, with the programs of that
+build.
 
 ## Third-party components
 

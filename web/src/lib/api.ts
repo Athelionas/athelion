@@ -120,6 +120,8 @@ export interface Peer {
   interested: boolean;
   choking_them: boolean;
   peer_interested: boolean;
+  /** Of the other swarm of a torrent with both kinds of hashes. */
+  other_swarm: boolean;
 }
 
 /** An API token for scripts, as listed; its value is shown only when it is created. */

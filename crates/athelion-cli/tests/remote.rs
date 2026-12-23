@@ -72,6 +72,15 @@ fn daemon(seen: Arc<Mutex<Vec<Seen>>>) -> String {
                     ("GET", path) if path.ends_with("/web-seeds") => {
                         ("200 OK", r#"[{"url":"https://mirror.test/data/","state":"fetching","pieces":4,"bytes":3072}]"#.into())
                     }
+                    ("GET", "/api/v1/log") => {
+                        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+                        let lines = format!(
+                            r#"[{{"at":{},"level":"info","text":"API ready listen=127.0.0.1:8080"}},{{"at":{},"level":"warning","text":"a mock\u001b[31m warning"}}]"#,
+                            now - 7300,
+                            now - 5
+                        );
+                        ("200 OK", lines)
+                    }
                     ("GET", "/api/v1/locations") => ("200 OK", r#"{"default":"/srv/mock","allowed":["/srv/other"]}"#.into()),
                     ("GET", path) if path.ends_with("/trackers") => {
                         ("200 OK", r#"[{"url":"http://tracker.test/announce","tier":0,"state":"working","error":null,"seeders":3,"leechers":null}]"#.into())
@@ -158,6 +167,16 @@ fn lists_and_reports_status() {
     ] {
         assert!(status.contains(expected), "missing {expected:?} in {status}");
     }
+
+    // The log, oldest first, with how long ago each line was written;
+    // what a line holds cannot send control characters to the terminal.
+    let log = text(&athelion(&url, Some(TOKEN), &["log"]).stdout);
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(lines.len(), 2, "{log}");
+    assert!(lines[0].trim_start().starts_with("2 h ago  info ") && lines[0].ends_with("API ready listen=127.0.0.1:8080"), "{log}");
+    assert!(lines[1].contains(" s ago  warning") && lines[1].ends_with("a mock?[31m warning"), "{log}");
+    let warnings = text(&athelion(&url, Some(TOKEN), &["log", "--warnings"]).stdout);
+    assert!(warnings.lines().count() == 1 && warnings.contains("a mock"), "{warnings}");
     assert!(seen.lock().unwrap().iter().all(|(method, ..)| method == "GET"));
 }
 

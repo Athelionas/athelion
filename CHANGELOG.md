@@ -6,6 +6,43 @@ Changes that are not released yet are collected under "Unreleased".
 
 ## Unreleased
 
+## 0.6.0
+
+### Added
+
+- `athelion remote log [--warnings]` shows what the daemon logged since
+  it started.
+- A file named `*.magnet` in the watched directory is added like a
+  torrent file, for the magnet link on its first line.
+- The list of peers says which peers of a torrent with both kinds of
+  hashes are of its other swarm (API field `other_swarm`, web UI, CLI).
+- `harness/run.sh units` tests the systemd unit as the package installs
+  it, sandbox included, in a virtual machine; `tools/coverage.sh` reports
+  the line coverage of the tests. The checks of a commit run both.
+
+### Changed
+
+- Torrents made by `athelion create` and the library name the files
+  without data too, in all three formats. Before, such files were left
+  out, so a torrent of a directory did not bring back every file of it.
+- With `reserve_space`, a file that is chosen later has its room set
+  apart when it is chosen, not at the next start.
+- Renaming a file to where another torrent keeps one is refused, also
+  while that torrent has not made its file yet.
+- The times at which the web UI's files were built are no longer
+  recorded in the daemon, so that two builds of one commit can be the
+  same byte for byte.
+
+### Fixed
+
+- Hole punching with libtorrent and clients that write its messages the
+  same way: a rendezvous or connect message without the trailing error
+  code was thrown away, so this client neither relayed such a request
+  nor answered it. Seen with libtorrent 2.1.3 between two routers that
+  translate addresses, in both roles.
+- No rendezvous is asked for with a peer that is already connected, nor
+  again with this host's own address once a relay has said it is ours.
+
 ## 0.5.3
 
 ### Changed

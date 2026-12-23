@@ -364,6 +364,7 @@
       peer.interested ? 'has pieces we need' : 'has nothing we need',
       peer.choking_them ? 'not served by us' : 'served by us',
       peer.peer_interested ? 'wants our pieces' : 'wants nothing from us',
+      ...(peer.other_swarm ? ["of the torrent's other swarm (its second info-hash)"] : []),
     ].join(' · ');
 
   // Multi-file torrents keep everything under a directory named after the

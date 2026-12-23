@@ -332,6 +332,9 @@ pub struct PeerView {
     pub interested: bool,
     pub choking_them: bool,
     pub peer_interested: bool,
+    /// Whether the peer is of the torrent's other swarm: that of the
+    /// info-hash a torrent with both kinds of hashes is not listed by.
+    pub other_swarm: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
@@ -1709,6 +1712,16 @@ impl Manager {
         if moves.is_empty() {
             return Ok(());
         }
+        // Nor where another torrent keeps a file, whether it is there yet or not.
+        {
+            let torrents = self.torrents();
+            let others = torrents.iter().filter(|(other, entry)| *other != id && entry.record.download_dir == dir).filter_map(|(_, entry)| entry.meta.as_ref());
+            let theirs: std::collections::HashSet<&Path> =
+                others.flat_map(|meta| meta.files.iter().filter(|file| !file.padding).map(|file| file.path.as_path())).collect();
+            if let Some((_, taken)) = moves.iter().find(|(_, new)| theirs.contains(new.as_path())) {
+                return Err(Error::Move(format!("{} is a file of another torrent", dir.join(taken).display())));
+            }
+        }
         // Nothing is stopped if a file is in the way.
         let (at, planned) = (dir.clone(), moves.clone());
         let free = spawn_blocking(move || renames(&at, &planned).map(drop)).await.expect("checking task panicked");
@@ -1951,6 +1964,7 @@ impl Manager {
                 interested: peer.interested,
                 choking_them: peer.choking_them,
                 peer_interested: peer.peer_interested,
+                other_swarm: peer.other_swarm,
             })
             .collect();
         views.sort_by(|a, b| a.address.cmp(&b.address));
