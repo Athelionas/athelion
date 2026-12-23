@@ -288,6 +288,53 @@ async fn finds_renamed_files_again_at_the_start() {
     assert!(!downloads.join("hello").exists(), "nothing was made under the torrent's own name");
 }
 
+/// A renaming that the end of the daemon cut short is settled at the
+/// next start: each file is taken where it is, and nothing is fetched or
+/// made anew.
+#[tokio::test(flavor = "multi_thread")]
+async fn settles_a_renaming_that_was_cut_short() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("settles_a_renaming-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let downloads = dir.join("downloads");
+    let contents: [(&str, Vec<u8>); 3] = [("a", vec![1u8; 20_000]), ("b", vec![2u8; 20_000]), ("c", vec![3u8; 100])];
+    for (path, data) in &contents {
+        std::fs::create_dir_all(downloads.join("pack")).unwrap();
+        std::fs::write(downloads.join("pack").join(path), data).unwrap();
+    }
+    let torrent = athelion_core::create::create(&downloads.join("pack"), &Default::default(), |_, _| {}).unwrap();
+    let meta = Metainfo::from_bytes(&torrent).unwrap();
+    // As the end left it: the first file has its new name, the second has
+    // both (linked, not yet unlinked), the third still its old one; the
+    // record says what was being done.
+    std::fs::create_dir_all(downloads.join("new")).unwrap();
+    std::fs::rename(downloads.join("pack/a"), downloads.join("new/a")).unwrap();
+    std::fs::hard_link(downloads.join("pack/b"), downloads.join("new/b")).unwrap();
+    let record = serde_json::json!({
+        "paused": false, "added_at": 1, "download_dir": downloads,
+        "renaming_to": [[0, "new/a"], [1, "new/b"], [2, "new/c"]],
+    });
+    let db = Arc::new(Db::open(&dir.join("state.redb")).unwrap());
+    db.put_torrent(&meta.info_hash, &torrent, &serde_json::from_value(record).unwrap()).unwrap();
+
+    let manager = Daemon::manager(&db, &dir).await;
+    let mut detail = manager.detail(&meta.info_hash).unwrap();
+    for _ in 0..300 {
+        if detail.summary.state == "seeding" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        detail = manager.detail(&meta.info_hash).unwrap();
+    }
+    assert_eq!(detail.summary.state, "seeding", "{:?}", detail.summary.error);
+    let paths: Vec<&str> = detail.files.iter().map(|file| file.path.to_str().unwrap()).collect();
+    assert_eq!(paths, ["new/a", "new/b", "pack/c"]);
+    assert!(!downloads.join("pack/b").exists(), "the second name of one file is gone");
+    assert!(!downloads.join("pack/a").exists() && !downloads.join("new/c").exists(), "nothing was made anew");
+    let stored = db.torrents().unwrap();
+    let places: Vec<(usize, PathBuf)> = vec![(0, "new/a".into()), (1, "new/b".into())];
+    assert_eq!((stored[0].record.places.clone(), stored[0].record.renaming_to.clone()), (places, None));
+}
+
 /// With the time set for it, a download that receives nothing gives up
 /// its place to the next in line, keeps running, and takes the place back
 /// when data comes.

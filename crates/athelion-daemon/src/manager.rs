@@ -1045,13 +1045,21 @@ impl Manager {
         let labels: BTreeMap<String, Label> = blocking(&db, |db| db.labels()).await?.into_iter().map(|(name, settings)| (name, Label::new(settings))).collect();
         let mut torrents = BTreeMap::new();
         let mut unfinished = Vec::new();
-        for item in stored {
+        let mut settled = Vec::new();
+        for mut item in stored {
             let skip = |error: &dyn std::fmt::Display| {
                 warn!(id = hex(&item.info_hash), %error, "skipping unreadable stored torrent");
             };
             let mut entry = match &item.source {
                 Source::File(file) => match Metainfo::from_bytes_known_as(file, &item.info_hash) {
-                    Ok(meta) => Entry::new(meta, item.record, item.resume),
+                    Ok(meta) => {
+                        // A renaming that was cut short: each file is taken where it is.
+                        if let Some(intended) = item.record.renaming_to.take() {
+                            item.record.places = settled_places(&meta, &item.record, &intended);
+                            settled.push((item.info_hash, item.record.clone()));
+                        }
+                        Entry::new(meta, item.record, item.resume)
+                    }
                     Err(error) => {
                         skip(&error);
                         continue;
@@ -1078,6 +1086,9 @@ impl Manager {
                 }
             }
             torrents.insert(item.info_hash, entry);
+        }
+        if !settled.is_empty() {
+            blocking(&db, move |db| db.set_records(&settled)).await?;
         }
         // Those beyond the number of downloads allowed at once wait; the
         // others start.
@@ -1340,6 +1351,7 @@ impl Manager {
             label,
             tags: Vec::new(),
             places: Vec::new(),
+            renaming_to: None,
             // After all that have a place already.
             queue_rank: i64::MAX / 2,
             sequential: false,
@@ -1714,10 +1726,21 @@ impl Manager {
         if let Some(file) = fetched {
             blocking(&self.db, move |db| db.set_files(&[(id, file)])).await?;
         }
+        // What is about to be done is written down first: should the
+        // daemon end before the record says where the files are, the next
+        // start finds each of them where it is.
+        let intent = {
+            let mut torrents = self.torrents();
+            let entry = torrents.get_mut(&id).ok_or(Error::NotFound)?;
+            entry.record.renaming_to = Some(placed.places());
+            entry.stored()
+        };
+        blocking(&self.db, move |db| db.update_torrent(&id, &intent, None)).await?;
         let renamed = spawn_blocking(move || rename_files(&dir, &moves)).await.expect("renaming task panicked");
         let record = {
             let mut torrents = self.torrents();
             let entry = torrents.get_mut(&id).ok_or(Error::NotFound)?;
+            entry.record.renaming_to = None;
             if renamed.is_ok() {
                 entry.record.places = placed.places();
                 entry.meta = Some(Arc::new(placed));
@@ -2816,6 +2839,45 @@ fn unoccupied(to: &Path, meta: &Metainfo) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Where the files of a torrent are after a renaming that was cut short:
+/// each under its new path if it is found there, and under its old one
+/// if not. Nothing is renamed; a file that the end came upon under both
+/// names, which are then two names of one file, loses the old one.
+fn settled_places(meta: &Metainfo, record: &TorrentRecord, intended: &[(usize, PathBuf)]) -> Vec<(usize, PathBuf)> {
+    use std::os::unix::fs::MetadataExt;
+    let (Ok(old), Ok(new)) = (meta.placed(&record.places), meta.placed(intended)) else { return record.places.clone() };
+    let dir = &record.download_dir;
+    let is_there = |path: &Path| matches!(place(dir, path), Ok(Some(place)) if matches!(place.found(), Ok(Some(_))));
+    let mut places = Vec::new();
+    for (index, (was, now)) in old.files.iter().zip(&new.files).enumerate().filter(|(_, (was, _))| !was.padding) {
+        let mut chosen = was;
+        for (from, to) in [(was.path.clone(), now.path.clone()), (storage::aside_path(&was.path), storage::aside_path(&now.path))] {
+            if from == to || !is_there(&to) {
+                continue;
+            }
+            chosen = now;
+            let same = |a: &std::fs::Metadata, b: &std::fs::Metadata| a.is_file() && (a.dev(), a.ino()) == (b.dev(), b.ino());
+            if let (Ok(Some(stale)), Ok(a), Ok(b)) = (place(dir, &from), std::fs::symlink_metadata(dir.join(&from)), std::fs::symlink_metadata(dir.join(&to)))
+                && same(&a, &b)
+            {
+                let _ = stale.remove_file();
+            }
+        }
+        if chosen.origin.is_some() {
+            places.push((index, chosen.path.clone()));
+        }
+    }
+    // Should the two halves not go together, the files are looked for
+    // where they were; what is elsewhere is then fetched or checked again.
+    match meta.placed(&places) {
+        Ok(_) => places,
+        Err(error) => {
+            warn!(id = hex(&meta.info_hash), %error, "a renaming that was cut short cannot be told apart; the files are taken to be where they were");
+            record.places.clone()
+        }
+    }
 }
 
 /// What is to be renamed below `dir` for files to go from one path to

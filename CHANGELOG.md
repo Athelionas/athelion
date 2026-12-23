@@ -6,6 +6,15 @@ Changes that are not released yet are collected under "Unreleased".
 
 ## Unreleased
 
+## 0.5.1
+
+### Fixed
+
+- Renaming files of a torrent is recorded before it is carried out. A
+  daemon that ended in the middle of it finds each file where it is at
+  the next start, instead of looking for all of them under the old
+  paths.
+
 ## 0.5.0
 
 ### Changed

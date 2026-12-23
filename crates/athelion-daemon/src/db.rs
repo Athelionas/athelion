@@ -196,6 +196,11 @@ pub struct TorrentRecord {
     /// of the file and its path below the download directory.
     #[serde(default)]
     pub places: Vec<(usize, PathBuf)>,
+    /// The paths the files were being renamed to when this was written,
+    /// as `places` would have them afterwards; set for the time of the
+    /// renaming alone. Found at a start, the renaming was cut short.
+    #[serde(default)]
+    pub renaming_to: Option<Vec<(usize, PathBuf)>>,
     /// Download pieces in order instead of rarest first.
     #[serde(default)]
     pub sequential: bool,
@@ -763,6 +768,7 @@ mod tests {
             edges_first: false,
             tags: Vec::new(),
             places: vec![(1, "t/renamed".into())],
+            renaming_to: None,
             queue_rank: 0,
             trackers: None,
             web_seeds: None,
