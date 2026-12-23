@@ -26,6 +26,8 @@ export interface Torrent {
   label: string | null;
   /** The user's tags, of which a torrent can have several. */
   tags: string[];
+  /** Its place among the torrents that download or wait to, from 1; `null` for the others. */
+  queue_place: number | null;
   /** Whether a seeding limit stopped the torrent. */
   finished: boolean;
 }
@@ -362,6 +364,8 @@ export const api = {
   bans: async (): Promise<Ban[]> => (await request('GET', '/bans')).json(),
   /** Closes the connection to a peer, named as `address:port`, without banning it. */
   addPeers: (id: string, peers: string[]) => request('POST', `/torrents/${id}/peers`, JSON.stringify({ peers }), 'application/json'),
+  moveInQueue: (id: string, to: 'top' | 'up' | 'down' | 'bottom') =>
+    request('POST', `/torrents/${id}/queue`, JSON.stringify({ to }), 'application/json'),
   setTags: (id: string, tags: string[]) => request('PUT', `/torrents/${id}/tags`, JSON.stringify({ tags }), 'application/json'),
   disconnect: (id: string, address: string) => request('DELETE', `/torrents/${id}/peers/${encodeURIComponent(address)}`),
   ban: (address: string) => request('POST', '/bans', JSON.stringify({ address }), 'application/json'),

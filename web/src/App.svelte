@@ -264,6 +264,18 @@
       if (stopped.length > 0) list.push({ label: 'Resume', hint: what, run: () => runAll(stopped, 'resume', 'Resumed') });
       list.push({ label: 'Re-check the data', hint: what, run: () => runAll(target, 'recheck', 'Re-checking') });
       list.push({ label: 'Announce to the trackers now', hint: what, run: () => runAll(target, 'announce', 'Announcing') });
+      if (target.some((t) => t.queue_place !== null)) {
+        // Several go in the order they are listed, so that they keep it among themselves.
+        const queued = target.filter((t) => t.queue_place !== null).sort((a, b) => a.queue_place! - b.queue_place!);
+        const move = (to: 'top' | 'up' | 'down' | 'bottom', done: string) => () =>
+          run(async () => {
+            for (const torrent of to === 'top' || to === 'down' ? [...queued].reverse() : queued) await api.moveInQueue(torrent.id, to);
+          }, done);
+        list.push({ label: 'Queue: move to the front', hint: what, run: move('top', 'Moved to the front of the queue') });
+        list.push({ label: 'Queue: move up', hint: what, run: move('up', 'Moved up in the queue') });
+        list.push({ label: 'Queue: move down', hint: what, run: move('down', 'Moved down in the queue') });
+        list.push({ label: 'Queue: move to the back', hint: what, run: move('bottom', 'Moved to the back of the queue') });
+      }
       list.push({ label: 'Download in order', hint: what, run: () => setOrder(target, true) });
       list.push({ label: 'Download the rarest pieces first', hint: what, run: () => setOrder(target, false) });
       if (target.some((t) => t.label)) {

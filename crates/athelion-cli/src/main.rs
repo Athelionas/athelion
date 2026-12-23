@@ -93,6 +93,7 @@ fn main() -> ExitCode {
             eprintln!("                       | web-seeds <id> | web-seed-add <id> <address> | web-seed-remove <id> <address> | web-seeds-reset <id>");
             eprintln!("                       | disconnect <id> <address:port> | locations");
             eprintln!("                       | peer-add <id> <address:port>... | tags <id> [tag...]");
+            eprintln!("                       | queue-move <id> <top | up | down | bottom>");
             eprintln!("                       | label <id> [text] | move <id> <directory> | limit <id> <down> <up> | limits [<down> <up>]");
             eprintln!("                       | first <id> <numbers | all> | normal <id> <numbers | all> | last <id> <numbers | all>");
             eprintln!("                       | order <id> <sequential | rarest> | edges <id> <first | as-they-come>");

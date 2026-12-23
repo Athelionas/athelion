@@ -40,7 +40,7 @@
       <span class="title" title={torrent.name}>{torrent.name}</span>
       <span class="sub">
         <span class="state">{fmt.stateLabel(torrent)}</span>
-        {#if torrent.error}· {torrent.error}{:else if eta}· {eta} left{/if}
+        {#if torrent.error}· {torrent.error}{:else if eta}· {eta} left{:else if torrent.state === 'queued' && torrent.queue_place}· place {torrent.queue_place}{/if}
         {#if torrent.private}<Icon name="lock" size={12} />{/if}
         {#if torrent.label}
           <span class={['chip', { tinted: app.labelColors[torrent.label] }]} style:--tint={app.labelColors[torrent.label]}>{torrent.label}</span>

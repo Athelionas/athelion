@@ -298,6 +298,31 @@ async fn lets_only_so_many_torrents_download_at_once() {
     let manager = load().await;
     assert_eq!(manager.limits().limits.max_downloads, 1);
     states(&manager, &ids, &["downloading", "queued", "queued", "seeding"]).await;
+    // The order is changed by hand: the last goes first, and back by one.
+    use athelion_daemon::manager::QueueMove;
+    let places = |manager: &Manager| -> Vec<Option<u32>> {
+        let list = manager.list();
+        ids.iter().map(|id| list.iter().find(|torrent| torrent.id == *id).unwrap().queue_place).collect()
+    };
+    assert_eq!(places(&manager), [Some(1), Some(2), Some(3), None]);
+    manager.move_in_queue(&hashes[2], QueueMove::Top).await.unwrap();
+    states(&manager, &ids, &["queued", "queued", "downloading", "seeding"]).await;
+    assert_eq!(places(&manager), [Some(2), Some(3), Some(1), None]);
+    manager.move_in_queue(&hashes[2], QueueMove::Down).await.unwrap();
+    states(&manager, &ids, &["downloading", "queued", "queued", "seeding"]).await;
+    assert_eq!(places(&manager), [Some(1), Some(3), Some(2), None]);
+    manager.move_in_queue(&hashes[1], QueueMove::Up).await.unwrap();
+    manager.move_in_queue(&hashes[0], QueueMove::Bottom).await.unwrap();
+    states(&manager, &ids, &["queued", "downloading", "queued", "seeding"]).await;
+    assert_eq!(places(&manager), [Some(3), Some(1), Some(2), None]);
+    // It holds across a restart too; then it is put back.
+    manager.shutdown().await;
+    drop(manager);
+    let manager = load().await;
+    states(&manager, &ids, &["queued", "downloading", "queued", "seeding"]).await;
+    manager.move_in_queue(&hashes[0], QueueMove::Top).await.unwrap();
+    states(&manager, &ids, &["downloading", "queued", "queued", "seeding"]).await;
+    assert!(matches!(manager.move_in_queue(&[9; 20], QueueMove::Top).await, Err(athelion_daemon::manager::Error::NotFound)));
     limits.max_downloads = 2;
     manager.set_limits(limits.clone()).await.unwrap();
     states(&manager, &ids, &["downloading", "downloading", "queued", "seeding"]).await;

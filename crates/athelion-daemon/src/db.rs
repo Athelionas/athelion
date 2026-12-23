@@ -184,6 +184,10 @@ pub struct TorrentRecord {
     /// A label given by the user to group torrents.
     #[serde(default)]
     pub label: Option<String>,
+    /// The torrent's place in the order in which downloads take their
+    /// turn: lower goes first, and among equals the one added first.
+    #[serde(default)]
+    pub queue_rank: i64,
     /// Tags given by the user besides the label, in alphabetical order.
     #[serde(default)]
     pub tags: Vec<String>,
@@ -738,6 +742,7 @@ mod tests {
             low: Vec::new(),
             edges_first: false,
             tags: Vec::new(),
+            queue_rank: 0,
             trackers: None,
             web_seeds: None,
             uploaded: 7,

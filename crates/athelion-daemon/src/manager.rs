@@ -128,6 +128,23 @@ pub struct TorrentView {
     pub tags: Vec<String>,
     /// Whether a seeding limit stopped the torrent.
     pub finished: bool,
+    /// Its place among the torrents that download or wait to, from 1:
+    /// the order in which they take their turn. `None` for the others.
+    pub queue_place: Option<u32>,
+}
+
+/// Where a torrent is moved to in the order of downloads.
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum QueueMove {
+    /// Before all others.
+    Top,
+    /// One place earlier.
+    Up,
+    /// One place later.
+    Down,
+    /// After all others.
+    Bottom,
 }
 
 /// What the user can set for one torrent.
@@ -945,6 +962,7 @@ impl Entry {
             label: self.record.label.clone(),
             tags: self.record.tags.clone(),
             finished: self.handle.is_none() && self.record.paused && self.record.seed_done,
+            queue_place: None,
         }
     }
 }
@@ -1095,7 +1113,49 @@ impl Manager {
     }
 
     pub fn list(&self) -> Vec<TorrentView> {
-        self.torrents().values().map(Entry::view).collect()
+        let torrents = self.torrents();
+        let places: BTreeMap<InfoHash, u32> = queue_order(&torrents).into_iter().zip(1..).collect();
+        torrents.iter().map(|(id, entry)| TorrentView { queue_place: places.get(id).copied(), ..entry.view() }).collect()
+    }
+
+    /// Moves a torrent in the order in which downloads take their turn.
+    /// The order is that of all torrents, so that a place is kept while a
+    /// torrent is paused; a move by one place passes over the torrents
+    /// that do not download.
+    pub async fn move_in_queue(&self, id: &InfoHash, to: QueueMove) -> Result<(), Error> {
+        let records: Vec<(InfoHash, TorrentRecord)> = {
+            let mut torrents = self.torrents();
+            if !torrents.contains_key(id) {
+                return Err(Error::NotFound);
+            }
+            let mut order: Vec<InfoHash> = {
+                let mut keyed: Vec<_> = torrents.iter().map(|(id, entry)| (entry.record.queue_rank, entry.record.added_at, *id)).collect();
+                keyed.sort_unstable();
+                keyed.into_iter().map(|(_, _, id)| id).collect()
+            };
+            let at = order.iter().position(|other| other == id).expect("the torrent is in the order");
+            let counts = |other: &InfoHash| torrents.get(other).is_some_and(Entry::downloads);
+            let target = match to {
+                QueueMove::Top => 0,
+                QueueMove::Bottom => order.len() - 1,
+                QueueMove::Up => order[..at].iter().rposition(counts).unwrap_or(at),
+                QueueMove::Down => order[at + 1..].iter().position(counts).map_or(at, |ahead| at + 1 + ahead),
+            };
+            let moved = order.remove(at);
+            order.insert(target, moved);
+            let mut changed = Vec::new();
+            for (rank, id) in order.into_iter().enumerate() {
+                let entry = torrents.get_mut(&id).expect("the torrent is in the list");
+                if entry.record.queue_rank != rank as i64 {
+                    entry.record.queue_rank = rank as i64;
+                    changed.push((id, entry.stored()));
+                }
+            }
+            changed
+        };
+        blocking(&self.db, move |db| db.set_records(&records)).await?;
+        self.queue().await;
+        Ok(())
     }
 
     pub fn detail(&self, id: &InfoHash) -> Option<TorrentDetail> {
@@ -1244,6 +1304,8 @@ impl Manager {
             downloaded: 0,
             label,
             tags: Vec::new(),
+            // After all that have a place already.
+            queue_rank: i64::MAX / 2,
             sequential: false,
             edges_first: false,
             low: Vec::new(),
@@ -2519,16 +2581,22 @@ impl Manager {
 }
 
 /// The torrents that wait for their turn when at most `limit` may download
-/// at once: all but the first `limit` in the order they were added. None
+/// at once: all but the first `limit` in their order. None
 /// when the limit is zero.
 fn waiting(torrents: &BTreeMap<InfoHash, Entry>, limit: u32) -> HashSet<InfoHash> {
     if limit == 0 {
         return HashSet::new();
     }
-    let mut downloading: Vec<(u64, InfoHash)> =
-        torrents.iter().filter(|(_, entry)| entry.downloads()).map(|(id, entry)| (entry.record.added_at, *id)).collect();
+    queue_order(torrents).into_iter().skip(limit as usize).collect()
+}
+
+/// The torrents that download or wait to, in the order in which they take
+/// their turn: by the place given by hand, then as they were added.
+fn queue_order(torrents: &BTreeMap<InfoHash, Entry>) -> Vec<InfoHash> {
+    let mut downloading: Vec<(i64, u64, InfoHash)> =
+        torrents.iter().filter(|(_, entry)| entry.downloads()).map(|(id, entry)| (entry.record.queue_rank, entry.record.added_at, *id)).collect();
     downloading.sort_unstable();
-    downloading.into_iter().skip(limit as usize).map(|(_, id)| id).collect()
+    downloading.into_iter().map(|(_, _, id)| id).collect()
 }
 
 async fn blocking<T: Send + 'static>(db: &Arc<Db>, operation: impl FnOnce(&Db) -> db::Result<T> + Send + 'static) -> db::Result<T> {

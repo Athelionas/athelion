@@ -6,6 +6,18 @@ Changes that are not released yet are collected under "Unreleased".
 
 ## Unreleased
 
+## 0.2.0
+
+### Added
+
+- The order in which downloads take their turn can be set by hand when
+  "Downloads at once" limits them: a torrent is moved to the front, up,
+  down or to the back with the commands of the web UI (Ctrl+K), with
+  `athelion remote queue-move <id> <top | up | down | bottom>` or with
+  `POST /api/v1/torrents/{id}/queue`. A waiting torrent shows its place;
+  the place is kept while a torrent is paused, and a torrent added later
+  goes after those that have one.
+
 ## 0.1.0
 
 The first release: a BitTorrent client for servers in pure Rust, with a

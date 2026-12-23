@@ -267,6 +267,7 @@ pub fn router(state: AppState) -> Router {
         .route("/torrents/{id}/location", put(relocate))
         .route("/torrents/{id}/label", put(set_label))
         .route("/torrents/{id}/tags", put(set_tags))
+        .route("/torrents/{id}/queue", post(move_in_queue))
         .route("/torrents/{id}/options", put(set_options))
         .route("/locations", get(locations))
         .route("/history", get(history))
@@ -921,6 +922,21 @@ async fn relocate(State(state): State<AppState>, Path(id): Path<String>, Json(lo
 struct Label {
     /// `null` or an empty text removes the label.
     label: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Queued {
+    /// `top`, `up`, `down` or `bottom`.
+    to: manager::QueueMove,
+}
+
+/// Moves a torrent in the order in which downloads take their turn.
+async fn move_in_queue(State(state): State<AppState>, Path(id): Path<String>, Json(queued): Json<Queued>) -> Response {
+    match parse_id(&id) {
+        Ok(id) => done(state.manager.move_in_queue(&id, queued.to).await),
+        Err(response) => response,
+    }
 }
 
 #[derive(Deserialize)]

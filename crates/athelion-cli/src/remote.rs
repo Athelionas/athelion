@@ -74,6 +74,7 @@ pub async fn run(command: &[&str]) -> Outcome<()> {
         ["tracker-remove", id, url] => daemon.edit_trackers(id, url, None).await,
         ["trackers-set", id, file] => daemon.set_trackers(id, file).await,
         ["tags", id, ref tags @ ..] => daemon.tags(id, tags).await,
+        ["queue-move", id, to @ ("top" | "up" | "down" | "bottom")] => daemon.queue_move(id, to).await,
         ["label", id] => daemon.label(id, None).await,
         ["label", id, text] => daemon.label(id, Some(text)).await,
         ["move", id, dir] => daemon.relocate(id, dir).await,
@@ -540,6 +541,14 @@ impl Daemon {
     }
 
     /// Sets the label of a torrent, or removes it when none is given.
+    /// Moves a torrent in the order in which downloads take their turn.
+    async fn queue_move(&self, id: &str, to: &str) -> Outcome<()> {
+        let id = self.resolve(id).await?;
+        self.json(Method::POST, &format!("/torrents/{id}/queue"), Some(&serde_json::json!({ "to": to }))).await?;
+        println!("moved {id} in the queue: {to}");
+        Ok(())
+    }
+
     /// Gives a torrent the tags named in place of those it has; none removes them.
     async fn tags(&self, id: &str, tags: &[&str]) -> Outcome<()> {
         let id = self.resolve(id).await?;
