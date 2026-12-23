@@ -25,7 +25,7 @@ dependencies = [
 
 [[package]]
 name = "athelion-cli"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "athelion-core",
  "reqwest",
@@ -36,7 +36,7 @@ dependencies = [
 
 [[package]]
 name = "athelion-core"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "num-bigint",
  "quinn-udp",
@@ -53,7 +53,7 @@ dependencies = [
 
 [[package]]
 name = "athelion-daemon"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "argon2",
  "athelion-core",

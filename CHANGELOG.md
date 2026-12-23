@@ -6,6 +6,8 @@ Changes that are not released yet are collected under "Unreleased".
 
 ## Unreleased
 
+## 0.8.1
+
 ### Changed
 
 - uTP sends up to eight packets with one system call where the system
