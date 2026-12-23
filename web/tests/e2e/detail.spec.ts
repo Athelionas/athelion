@@ -1278,7 +1278,7 @@ test.describe('the options of a torrent', () => {
     // A number too large is said to be none.
     await down.fill('2000000000');
     await save.click();
-    await expect(options.locator('.problem')).toHaveText('A limit is a whole number of KiB/s, or empty for none.');
+    await expect(options.locator('.problem')).toHaveText('A limit is a whole number of KiB/s up to 4000000, or empty for none.');
     await look(app, 'options-problem', options);
     expect(await optionsOf(daemon, id)).toEqual({ ...NONE, edges_first: true, limit_down: 50 * 1024, limit_up: 7 * 1024 });
 
@@ -1329,7 +1329,7 @@ test.describe('the options of a torrent', () => {
     await expect(options.locator('.problem')).toHaveText('Enter a ratio or a number of hours, or choose another way of seeding.');
     await ratio.fill('20000');
     await save.click();
-    await expect(options.locator('.problem')).toHaveText('The ratio and the hours are positive numbers, or empty for none.');
+    await expect(options.locator('.problem')).toHaveText('The ratio is a number up to 10000 and the hours up to 87840, or empty for none.');
     await look(app, 'options-own-problem', options);
     expect(await optionsOf(daemon, id)).toEqual({ ...NONE, seed_ratio_percent: 0, seed_minutes: 0 });
 

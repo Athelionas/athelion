@@ -33,6 +33,8 @@ export class Daemon {
   dir = '';
   origin = '';
   cookie = '';
+  /** Where it listens for peers, on loopback. */
+  peerPort = 0;
 
   get downloads(): string {
     return join(this.dir, 'downloads');
@@ -42,27 +44,52 @@ export class Daemon {
     return join(this.dir, 'elsewhere');
   }
 
-  async start(): Promise<void> {
+  /** `privateAddresses`: peers and trackers on loopback are allowed, for transfers between two daemons. */
+  async start(options: DaemonOptions = {}): Promise<void> {
     if (!existsSync(daemonPath)) throw new Error(`no daemon at ${daemonPath}: build it with the web UI first`);
     this.dir = mkdtempSync(join(tmpdir(), 'athelion-e2e-'));
-    const [apiPort, peerPort] = [await freePort(), await freePort()];
-    this.origin = `http://127.0.0.1:${apiPort}`;
-    const config = join(this.dir, 'config.toml');
     mkdirSync(this.downloads);
     mkdirSync(this.elsewhere);
-    writeFileSync(
-      config,
-      `state_dir = "${this.dir}/state"\ndownload_dir = "${this.downloads}"\nallowed_dirs = ["${this.elsewhere}"]\n\n` +
-        `[api]\nlisten = "127.0.0.1:${apiPort}"\n\n[peers]\nlisten = "127.0.0.1:${peerPort}"\n\n[dht]\nenabled = false\n`,
-    );
-    const set = spawnSync(daemonPath, ['--config', config, 'set-password'], { input: `${PASSWORD}\n` });
-    if (set.status !== 0) throw new Error(`the password could not be set: ${set.stderr}`);
-    this.process = spawn(daemonPath, ['--config', config], { stdio: 'ignore' });
-    for (let tries = 0; tries < 200; tries += 1) {
-      if (await fetch(`${this.origin}/api/v1/session`).then(() => true, () => false)) break;
-      await wait(50);
+    // A port found free may be taken by the daemon of another worker
+    // before this one listens on it: that daemon would then answer here,
+    // with the same password. So the one that answers is asked who it is,
+    // and with other ports it is tried again.
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      const [apiPort, peerPort] = [await freePort(), await freePort()];
+      this.origin = `http://127.0.0.1:${apiPort}`;
+      this.peerPort = peerPort;
+      const config = join(this.dir, 'config.toml');
+      writeFileSync(
+        config,
+        `state_dir = "${this.dir}/state"\ndownload_dir = "${this.downloads}"\nallowed_dirs = ["${this.elsewhere}"]\n\n` +
+          `[api]\nlisten = "127.0.0.1:${apiPort}"\n\n[peers]\nlisten = "127.0.0.1:${peerPort}"\n\n[dht]\nenabled = false\n` +
+          (options.privateAddresses ? '\n[trackers]\nallow_private_addresses = true\n' : ''),
+      );
+      if (attempt === 0) {
+        const set = spawnSync(daemonPath, ['--config', config, 'set-password'], { input: `${PASSWORD}\n` });
+        if (set.status !== 0) throw new Error(`the password could not be set: ${set.stderr}`);
+      }
+      const child = spawn(daemonPath, ['--config', config], { stdio: 'ignore' });
+      this.process = child;
+      let own = false;
+      for (let tries = 0; tries < 200 && child.exitCode === null && !own; tries += 1) {
+        await wait(50);
+        if (!(await fetch(`${this.origin}/api/v1/session`).then(() => true, () => false))) continue;
+        // (A moment for a daemon that could not listen to give up.)
+        await wait(150);
+        if (child.exitCode !== null) break;
+        this.cookie = await this.login().catch(() => '');
+        own = this.cookie !== '' && (await this.json('/locations').catch(() => null))?.default === this.downloads;
+        if (!own) break;
+      }
+      if (own) return;
+      if (child.exitCode === null) {
+        const gone = new Promise((resolve) => child.once('exit', resolve));
+        child.kill();
+        await gone;
+      }
     }
-    this.cookie = await this.login();
+    throw new Error('the daemon did not start on ports of its own');
   }
 
   /** Signs in and returns the session cookie, as `name=value`. */
@@ -157,6 +184,10 @@ export class Daemon {
   }
 }
 
+export interface DaemonOptions {
+  privateAddresses?: boolean;
+}
+
 export type Theme = 'dark' | 'light';
 
 interface Fixtures {
@@ -166,11 +197,12 @@ interface Fixtures {
   problems: string[];
 }
 
-export const test = base.extend<Fixtures, { daemon: Daemon }>({
+export const test = base.extend<Fixtures, { daemon: Daemon; daemonOptions: DaemonOptions }>({
+  daemonOptions: [{}, { option: true, scope: 'worker' }],
   daemon: [
-    async ({}, use) => {
+    async ({ daemonOptions }, use) => {
       const daemon = new Daemon();
-      await daemon.start();
+      await daemon.start(daemonOptions);
       await use(daemon);
       await daemon.stop();
     },
@@ -261,6 +293,12 @@ export async function faults(page: Page, within = 'body'): Promise<string[]> {
     const seen = (element: Element) => {
       let { left, right, top, bottom } = element.getBoundingClientRect();
       for (let up = element.parentElement; up; up = up.parentElement) {
+        // A heading that stays at the top of what scrolls covers what passes under it.
+        for (const child of up.children) {
+          if (child.contains(element) || getComputedStyle(child).position !== 'sticky') continue;
+          const [stuck, outer] = [child.getBoundingClientRect(), up.getBoundingClientRect()];
+          if (stuck.top <= outer.top + 4) top = Math.max(top, Math.min(stuck.bottom, bottom));
+        }
         if (getComputedStyle(up).position === 'fixed' && up !== element.parentElement) break;
         const style = getComputedStyle(up);
         if (!/(auto|scroll|hidden|clip)/.test(style.overflowX + style.overflowY)) continue;

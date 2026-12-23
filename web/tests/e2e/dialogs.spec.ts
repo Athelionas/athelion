@@ -1074,10 +1074,14 @@ test.describe('the history of the rates', () => {
     await look(app, 'history');
 
     // Under the pointer, and gone when it leaves.
-    const box = (await chart.boundingBox())!;
-    await app.mouse.move(box.x + box.width - 9, box.y + 50);
+    // (Where the chart lies is asked anew at each try: the dialog settles after the look at it.)
     const tip = dialog.locator('.tip');
-    await expect(tip.locator('.when')).toHaveText('now');
+    let box = (await chart.boundingBox())!;
+    await expect(async () => {
+      box = (await chart.boundingBox())!;
+      await app.mouse.move(box.x + box.width - 9, box.y + 50);
+      await expect(tip.locator('.when')).toHaveText('now', { timeout: 1500 });
+    }).toPass({ timeout: 15_000 });
     await expect(tip.locator('.value')).toHaveText(['— down', '— up']);
     await expect(chart.locator('.hair')).toHaveCount(1);
     await expect(chart.locator('circle.dot')).toHaveCount(2);

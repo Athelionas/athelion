@@ -73,7 +73,7 @@
   async function saveLabel(event: SubmitEvent, draft: LabelDraft) {
     event.preventDefault();
     if (!valid(draft.down) || !valid(draft.up)) {
-      labelProblem = 'A limit is a whole number of KiB/s, or empty for none.';
+      labelProblem = 'A limit is a whole number of KiB/s up to 4000000, or empty for none.';
       return;
     }
     labelProblem = '';
@@ -92,7 +92,12 @@
   function addLabel(event: SubmitEvent) {
     event.preventDefault();
     const name = newLabel.trim();
-    if (!name || labelDrafts.some((draft) => draft.name === name)) return;
+    if (!name) return;
+    if (labelDrafts.some((draft) => draft.name === name)) {
+      labelProblem = `There is a label “${name}” already.`;
+      return;
+    }
+    labelProblem = '';
     added.add(name);
     labelDrafts = [...labelDrafts, { name, down: null, up: null, color: '', dir: '', torrents: 0 }];
     newLabel = '';
@@ -267,25 +272,25 @@
     bans = await api.bans().catch(() => bans);
   }
 
-  const valid = (value: number | null) => value === null || (Number.isInteger(value) && value >= 0 && value <= 1e9);
+  const valid = (value: number | null) => value === null || (Number.isInteger(value) && value >= 0 && value <= 4_000_000);
 
   async function saveLimits(event: SubmitEvent) {
     event.preventDefault();
     if (!valid(down) || !valid(up) || !valid(altDown) || !valid(altUp) || !valid(peerDown) || !valid(peerUp)) {
-      limitProblem = 'A limit is a whole number of KiB/s, or empty for none.';
+      limitProblem = 'A limit is a whole number of KiB/s up to 4000000, or empty for none.';
       return;
     }
     const within = (value: number | null, most: number) => value === null || (value >= 0 && value <= most);
     if (!within(seedRatio, 10000) || !within(seedHours, 87840) || !within(seedIdleHours, 87840)) {
-      limitProblem = 'The ratio and the hours are positive numbers, or empty for none.';
+      limitProblem = 'The ratio is a number up to 10000 and the hours up to 87840, or empty for none.';
       return;
     }
     if (maxDownloads !== null && (!Number.isInteger(maxDownloads) || maxDownloads < 0 || maxDownloads > 10000)) {
-      limitProblem = 'The number of downloads at once is a whole number, or empty for any number.';
+      limitProblem = 'The number of downloads at once is a whole number up to 10000, or empty for any number.';
       return;
     }
     if (stalledMinutes !== null && (!Number.isInteger(stalledMinutes) || stalledMinutes < 0 || stalledMinutes > 5270400)) {
-      limitProblem = 'The minutes without data are a whole number, or empty for never.';
+      limitProblem = 'The minutes without data are a whole number up to 5270400, or empty for never.';
       return;
     }
     limitProblem = '';
@@ -844,6 +849,7 @@
     box-shadow: 0 30px 80px rgb(0 0 0 / 0.5);
     animation: pop 0.22s var(--ease);
     overflow-y: auto;
+    scroll-padding-top: 4rem;
   }
 
   dialog::backdrop {
@@ -851,11 +857,30 @@
     backdrop-filter: blur(3px);
   }
 
+  /* The heading and the way out stay in view while the rest scrolls. */
   header {
+    position: sticky;
+    /* (At the edge of the dialog, over its padding.) */
+    top: -1.5rem;
+    z-index: 3;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    margin: -0.25rem -0.4rem 0 0;
+    margin: -1.5rem -1.5rem 0;
+    padding: 1.25rem 1.1rem 0.5rem 1.5rem;
+    background: var(--bg-raised);
+  }
+
+  /* What cannot be changed for the moment looks it. */
+  input:disabled,
+  select:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  label:has(> input[type='checkbox']:disabled) {
+    opacity: 0.6;
+    cursor: not-allowed;
   }
 
   h2 {

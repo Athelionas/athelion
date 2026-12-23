@@ -40,6 +40,8 @@
       <span class="title" title={torrent.name}>{torrent.name}</span>
       <span class="sub">
         <span class="state">{fmt.stateLabel(torrent)}</span>
+        <!-- (Where the list is too narrow for a column of its own.) -->
+        {#if fmt.fraction(torrent) < 1}<span class="pct">· {fmt.percent(torrent)}%</span>{/if}
         {#if torrent.error}· {torrent.error}{:else if eta}· {eta} left{:else if torrent.state === 'queued' && torrent.queue_place}· place {torrent.queue_place}{/if}
         {#if torrent.private}<Icon name="lock" size={12} />{/if}
         {#if torrent.label}
@@ -264,6 +266,11 @@
     color: var(--ink-faint);
   }
 
+  .pct {
+    display: none;
+    font-size: 11.5px;
+  }
+
   .progress {
     display: flex;
     align-items: center;
@@ -351,8 +358,12 @@
   @container main (max-width: 620px) {
     .size,
     .down,
-    .progress .bar {
+    .progress {
       display: none;
+    }
+
+    .pct {
+      display: inline;
     }
   }
 </style>

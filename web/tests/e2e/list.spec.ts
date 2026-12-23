@@ -1255,9 +1255,9 @@ test('the palette sets and lifts the general rate limits', async ({ app, daemon 
   // What is no whole number of KiB/s is refused, and nothing changes.
   for (const wrong of ['fast', '1.5', '-3', '4000001']) {
     await command(app, 'Limit all downloads…', { value: wrong });
-    await expect(toastOf(app, 'A limit is a whole number of KiB/s, or empty for none.')).toBeVisible();
+    await expect(toastOf(app, 'A limit is a whole number of KiB/s up to 4000000, or empty for none.')).toBeVisible();
   }
-  await expect(toastOf(app, 'A limit is a whole number of KiB/s, or empty for none.')).toHaveAttribute('role', 'alert');
+  await expect(toastOf(app, 'A limit is a whole number of KiB/s up to 4000000, or empty for none.')).toHaveAttribute('role', 'alert');
   await look(app, 'list-toast-error');
   expect(await stored()).toEqual([50 * KIB, 20 * KIB, false]);
 
@@ -1411,7 +1411,7 @@ test('the palette sets the order of pieces and the rate limits of the selected t
   // One limit set leaves the other, and the order of pieces, as they were.
   expect(await options()).toMatchObject({ limit_down: 30 * KIB, limit_up: 7 * KIB, sequential: false });
   await command(app, 'Limit the upload…', { value: 'much' });
-  await expect(toastOf(app, 'A limit is a whole number of KiB/s, or empty for none.')).toBeVisible();
+  await expect(toastOf(app, 'A limit is a whole number of KiB/s up to 4000000, or empty for none.')).toBeVisible();
   expect((await options()).limit_up).toBe(7 * KIB);
   await command(app, 'Limit the download…', { value: '' });
   await expect(toastOf(app, 'Download limit lifted')).toBeVisible();
@@ -1745,7 +1745,7 @@ test('the buttons beside and above the list open what they name', async ({ app }
 test('what was done is said for a few seconds, what went wrong for longer', async ({ app, daemon }) => {
   await downloading(daemon);
   await command(app, 'Limit all downloads…', { value: 'fast' });
-  const wrong = toastOf(app, 'A limit is a whole number of KiB/s, or empty for none.');
+  const wrong = toastOf(app, 'A limit is a whole number of KiB/s up to 4000000, or empty for none.');
   await expect(wrong).toHaveAttribute('role', 'alert');
   await command(app, 'Pause all torrents');
   const done = toastOf(app, 'Paused all torrents');
@@ -1798,9 +1798,15 @@ test('everything is in reach in a narrow window', async ({ app, daemon }) => {
   await app.locator('nav .tags button').last().click();
   await expect(app.locator('li.row')).toHaveCount(6);
 
-  // A row keeps its name, state, size of progress and its actions, inside the window.
+  // A row keeps its name, its state with how far it is, and its actions, inside the window.
+  // (How far: beside the state here, where there is no room for a column; nothing for what is whole.)
+  await expect(app.locator('li.row .progress')).toHaveCount(6);
+  await expect(app.locator('li.row .progress:visible')).toHaveCount(0);
+  expect(await app.locator('li.row .pct').allInnerTexts()).toEqual(Array(await app.locator('li.row .pct').count()).fill('· 0.0%'));
+  expect(await app.locator('li.row .pct').count()).toBeGreaterThan(0);
   for (const item of await app.locator('li.row').all()) {
-    for (const part of ['.title', '.state', '.progress .mono']) await expect(item.locator(part)).toBeInViewport({ ratio: 1 });
+    for (const part of ['.title', '.state']) await expect(item.locator(part)).toBeInViewport({ ratio: 1 });
+    for (const part of await item.locator('.pct').all()) await expect(part).toBeInViewport({ ratio: 1 });
     await item.hover();
     for (const action of await item.locator('.actions button').all()) await expect(action).toBeInViewport({ ratio: 1 });
   }

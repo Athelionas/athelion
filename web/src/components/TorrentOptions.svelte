@@ -36,17 +36,17 @@
     problem = '';
   });
 
-  const rate = (value: number | null) => value === null || (Number.isInteger(value) && value >= 0 && value <= 1e9);
+  const rate = (value: number | null) => value === null || (Number.isInteger(value) && value >= 0 && value <= 4_000_000);
   const amount = (value: number | null, most: number) => value === null || (value >= 0 && value <= most);
 
   async function save(event: SubmitEvent) {
     event.preventDefault();
     if (!rate(down) || !rate(up)) {
-      problem = 'A limit is a whole number of KiB/s, or empty for none.';
+      problem = 'A limit is a whole number of KiB/s up to 4000000, or empty for none.';
       return;
     }
     if (seeding === 'own' && (!amount(ratio, 10000) || !amount(hours, 87840))) {
-      problem = 'The ratio and the hours are positive numbers, or empty for none.';
+      problem = 'The ratio is a number up to 10000 and the hours up to 87840, or empty for none.';
       return;
     }
     if (seeding === 'own' && !ratio && !hours) {

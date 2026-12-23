@@ -1349,8 +1349,15 @@ impl Manager {
             tags: Vec::new(),
             places: Vec::new(),
             renaming_to: None,
-            // After all that have a place already.
-            queue_rank: i64::MAX / 2,
+            // After all that have a place already, and after those added
+            // before it: the second of its adding does not tell them apart.
+            queue_rank: self
+                .torrents()
+                .values()
+                .map(|entry| entry.record.queue_rank)
+                .filter(|rank| *rank >= NEW_RANK)
+                .max()
+                .map_or(NEW_RANK, |rank| rank.saturating_add(1)),
             sequential: false,
             edges_first: false,
             low: Vec::new(),
@@ -2775,6 +2782,9 @@ fn waiting(torrents: &BTreeMap<InfoHash, Entry>, limit: u32, stalled_minutes: u3
 
 /// The torrents that download or wait to, in the order in which they take
 /// their turn: by the place given by hand, then as they were added.
+/// The rank of the first torrent added after the queue was last put in order.
+const NEW_RANK: i64 = i64::MAX / 2;
+
 fn queue_order(torrents: &BTreeMap<InfoHash, Entry>) -> Vec<InfoHash> {
     let mut downloading: Vec<(i64, u64, InfoHash)> =
         torrents.iter().filter(|(_, entry)| entry.downloads()).map(|(id, entry)| (entry.record.queue_rank, entry.record.added_at, *id)).collect();

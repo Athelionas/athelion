@@ -583,13 +583,13 @@ test.describe('limits', () => {
     // What the field lets through and the daemon would not take is said beside the button.
     const problem = section.locator('.hint.problem').filter({ hasNotText: 'Data is then deleted' });
     for (const [caption, wrong, why] of [
-      ['Download', '1000000001', 'A limit is a whole number of KiB/s, or empty for none.'],
-      ['Upload to each peer', '1000000001', 'A limit is a whole number of KiB/s, or empty for none.'],
-      ['Stop seeding at ratio', '10001', 'The ratio and the hours are positive numbers, or empty for none.'],
-      ['Stop seeding after', '87841', 'The ratio and the hours are positive numbers, or empty for none.'],
-      ['Stop seeding when nothing was sent for', '87841', 'The ratio and the hours are positive numbers, or empty for none.'],
-      ['Downloads at once', '10001', 'The number of downloads at once is a whole number, or empty for any number.'],
-      ['Give up a place after', '5270401', 'The minutes without data are a whole number, or empty for never.'],
+      ['Download', '4000001', 'A limit is a whole number of KiB/s up to 4000000, or empty for none.'],
+      ['Upload to each peer', '4000001', 'A limit is a whole number of KiB/s up to 4000000, or empty for none.'],
+      ['Stop seeding at ratio', '10001', 'The ratio is a number up to 10000 and the hours up to 87840, or empty for none.'],
+      ['Stop seeding after', '87841', 'The ratio is a number up to 10000 and the hours up to 87840, or empty for none.'],
+      ['Stop seeding when nothing was sent for', '87841', 'The ratio is a number up to 10000 and the hours up to 87840, or empty for none.'],
+      ['Downloads at once', '10001', 'The number of downloads at once is a whole number up to 10000, or empty for any number.'],
+      ['Give up a place after', '5270401', 'The minutes without data are a whole number up to 5270400, or empty for never.'],
     ]) {
       await field(section, caption).fill(wrong);
       await save.click();
@@ -599,9 +599,9 @@ test.describe('limits', () => {
     }
     expect(puts).toHaveLength(0);
     // Once all is in order the message goes and the limits are saved.
-    await field(section, 'Download').fill('1000000000');
+    await field(section, 'Download').fill('4000000');
     await save.click();
-    await stored(daemon, { limit_down: 1e9 * KIB });
+    await stored(daemon, { limit_down: 4e6 * KIB });
     await expect(problem).toHaveCount(0);
     expect(puts).toHaveLength(1);
   });
@@ -839,7 +839,7 @@ test.describe('labels', () => {
     expect(puts).toHaveLength(0);
     await field(form, 'Download, together').fill('1000000001');
     await form.getByRole('button', { name: 'Save' }).click();
-    await expect(part(dialog, 'Labels').locator('.hint.problem')).toHaveText('A limit is a whole number of KiB/s, or empty for none.');
+    await expect(part(dialog, 'Labels').locator('.hint.problem')).toHaveText('A limit is a whole number of KiB/s up to 4000000, or empty for none.');
     await look(app, 'labels-problem', part(dialog, 'Labels').locator('.hint.problem'), 'end');
     expect(puts).toHaveLength(0);
     await field(form, 'Download, together').fill('5');
@@ -1527,5 +1527,77 @@ test.describe('password', () => {
       }
       daemon.cookie = await daemon.login();
     }
+  });
+});
+
+test.describe('finding the way in a long dialog', () => {
+  test('the heading and the way out stay in view while the dialog scrolls', async ({ app }) => {
+    const dialog = await open(app);
+    for (const size of ['wide', 'medium', 'narrow'] as const) {
+      await app.setViewportSize(SIZES[size]);
+      await dialog.evaluate((element) => element.scrollTo(0, element.scrollHeight));
+      await expect.poll(() => dialog.evaluate((element) => element.scrollTop)).toBeGreaterThan(200);
+      await expect(dialog.locator('#settings-title'), size).toBeInViewport({ ratio: 1 });
+      await expect(dialog.getByRole('button', { name: 'Close settings' }), size).toBeInViewport({ ratio: 1 });
+      // Nothing shows above the heading, and what is brought into view is not hidden under it.
+      const [top, head] = await dialog.evaluate((element) => [element.getBoundingClientRect().top, element.querySelector('header')!.getBoundingClientRect().top]);
+      expect(head - top, size).toBeLessThanOrEqual(2);
+      await part(dialog, 'Limits').getByRole('button', { name: 'Save' }).evaluate((button) => button.scrollIntoView({ block: 'start', behavior: 'instant' }));
+      const [under, save] = await dialog.evaluate((element) => [
+        element.querySelector('header')!.getBoundingClientRect().bottom,
+        [...element.querySelectorAll('section')].find((section) => section.querySelector('h3')?.textContent?.includes('Limits'))!.querySelector('button.primary')!.getBoundingClientRect().top,
+      ]);
+      expect(save, size).toBeGreaterThanOrEqual(under);
+    }
+    await dialog.evaluate((element) => element.scrollTo(0, element.scrollHeight));
+    await close(app);
+  });
+
+  test('a label that is there already is not added again, and that is said', async ({ app }) => {
+    const dialog = await open(app);
+    const section = part(dialog, 'Labels');
+    const name = section.getByLabel('A label to give settings to');
+    await name.fill('mock-twice');
+    await section.getByRole('button', { name: 'Add', exact: true }).click();
+    await expect(section.locator('form[aria-label="Settings of the label mock-twice"]')).toBeVisible();
+    await name.fill('  mock-twice ');
+    await name.press('Enter');
+    await expect(section.locator('.hint.problem')).toHaveText('There is a label “mock-twice” already.');
+    await expect(name).toHaveValue('  mock-twice ');
+    await look(app, 'labels-twice', section.locator('.hint.problem'), 'end');
+    // Another name is taken, and the remark goes.
+    await name.fill('mock-thrice');
+    await name.press('Enter');
+    await expect(section.locator('.hint.problem')).toHaveCount(0);
+    await expect(name).toHaveValue('');
+    await close(app);
+  });
+
+  test('tokens made in the same second are listed by name', async ({ app, daemon }) => {
+    for (const name of ['mock-c', 'mock-a', 'mock-b']) expect((await daemon.request('POST', '/tokens', { name })).ok).toBe(true);
+    const listed = await daemon.json<any[]>('/tokens');
+    const order = [...listed].sort((a, b) => a.created_at - b.created_at || a.name.localeCompare(b.name)).map((token) => token.name);
+    expect(listed.map((token) => token.name)).toEqual(order);
+    const dialog = await open(app);
+    await expect(part(dialog, 'API tokens').locator('ul.tokens li .name')).toHaveText(order);
+    await close(app);
+  });
+
+  test('what cannot be changed for the moment looks it', async ({ app }) => {
+    const dialog = await open(app);
+    const section = part(dialog, 'Network');
+    const looks = () =>
+      section.evaluate((element) => {
+        const [select, number, box] = [element.querySelector('select')!, element.querySelector('input[type=number]')!, element.querySelector('input[type=checkbox]')!];
+        return [select, number, box.closest('label')!].map((one) => [getComputedStyle(one).opacity, getComputedStyle(one).cursor].join(' '));
+      });
+    const free = await looks();
+    expect(free.every((look) => look.startsWith('1 '))).toBe(true);
+    // As while the daemon starts anew.
+    await section.evaluate((element) => {
+      for (const control of element.querySelectorAll<HTMLInputElement | HTMLSelectElement>('select, input')) control.disabled = true;
+    });
+    expect(await looks()).toEqual(['0.5 not-allowed', '0.5 not-allowed', '0.6 not-allowed']);
+    await close(app);
   });
 });

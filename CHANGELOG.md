@@ -6,6 +6,24 @@ Changes that are not released yet are collected under "Unreleased".
 
 ## Unreleased
 
+## 0.7.1
+
+### Changed
+
+- Web UI: the heading of the settings, with its button to close them,
+  stays in view while they scroll. Fields that cannot be changed for the
+  moment are dimmed. A number that is refused is refused with its range.
+  A label that exists already is said to exist when it is added again.
+  In a narrow list the percentage stands beside the state and the name
+  has the room of its column; the form that labels several torrents
+  keeps inside the window.
+- API tokens made in the same second are listed by name.
+
+### Fixed
+
+- Torrents added within the same second could take each other's place
+  in the queue; they now queue in the order they were added.
+
 ## 0.7.0
 
 ### Added

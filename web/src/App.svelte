@@ -211,7 +211,7 @@
     if (value === '') return 0;
     const rate = Number(value);
     if (!Number.isInteger(rate) || rate < 0 || rate > 4_000_000) {
-      toast('error', 'A limit is a whole number of KiB/s, or empty for none.');
+      toast('error', 'A limit is a whole number of KiB/s up to 4000000, or empty for none.');
       return null;
     }
     return rate * 1024;
@@ -857,7 +857,8 @@
 
   .bulk-label {
     display: flex;
-    flex: 1;
+    flex: 1 1 16rem;
+    min-width: 0;
     gap: 0.5rem;
   }
 
@@ -1172,7 +1173,7 @@
 
   @container main (max-width: 620px) {
     .table {
-      --columns: minmax(0, 1fr) 3.4rem 5.5rem;
+      --columns: minmax(0, 1fr) 5.5rem;
     }
 
     .head {

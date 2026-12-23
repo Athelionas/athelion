@@ -1278,6 +1278,7 @@
     color: var(--sun);
     font-size: 12.5px;
     font-weight: 550;
+    text-decoration: none;
   }
 
   .text-btn:hover:not(:disabled) {

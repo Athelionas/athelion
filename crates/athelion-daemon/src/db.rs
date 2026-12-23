@@ -695,7 +695,8 @@ impl Db {
             let (digest, stored) = entry?;
             tokens.push(ApiToken::stored(digest.value(), stored.value()));
         }
-        tokens.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
+        // (Those of one second by name: their ids are digests, in no order one could read.)
+        tokens.sort_by(|a, b| (a.created_at, &a.name, &a.id).cmp(&(b.created_at, &b.name, &b.id)));
         Ok(tokens)
     }
 
