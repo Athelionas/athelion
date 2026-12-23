@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 use athelion_core::metainfo::Metainfo;
-use athelion_core::mse::Encryption;
+use athelion_core::session::Encryption;
 use athelion_core::session::Session;
 use athelion_core::session::{Settings, UtpMode};
 use athelion_core::torrent::{Options, Priority, State, Torrent, TrackerState};
@@ -503,7 +503,7 @@ async fn rate_limits_slow_transfers_down() {
     seed_session.set_peer_rate_limits(0, 0);
     assert!(timed(&unlimited, "rate_limits-peer-lifted").await < Duration::from_secs(1));
 
-    let group = athelion_core::RateGroup::new(100_000, 0);
+    let group = athelion_core::session::RateGroup::new(100_000, 0);
     let dir = temp_dir("rate_limits-group");
     let started = std::time::Instant::now();
     let options = {
@@ -2703,9 +2703,10 @@ async fn downloads_the_newer_torrents_this_crate_makes() {
                 it.piece_length = Some(32 * 1024);
                 it
             },
-            |_, _| std::ops::ControlFlow::Continue(()),
+            |_| std::ops::ControlFlow::Continue(()),
         )
         .unwrap()
+        .bytes
     };
     let (older, newer, both) = (make(Format::V1), make(Format::V2), make(Format::Hybrid));
     let readings = [
@@ -2799,18 +2800,18 @@ fn hands_out_piece_hashes_with_the_way_to_the_root() {
     // Two hashes from the middle, and all the way up: the branch beside
     // them at each level, lowest first.
     let request = hash_request(&root, 2, 6, 2, 3);
-    let answer = meta.hashes(&request).unwrap();
+    let answer = meta.answer_hash_request(&request).unwrap();
     let expected = [pieces[6], pieces[7], layers[3][2], layers[4][0], layers[5][1]];
     assert_eq!(answer[..48], request[..]);
     assert!(answer[48..] == expected.concat(), "the hashes or the way up differ");
     // Only part of the way, and none of it.
-    assert!(meta.hashes(&hash_request(&root, 2, 6, 2, 1)).unwrap()[48..] == expected[..3].concat());
-    assert!(meta.hashes(&hash_request(&root, 2, 6, 2, 0)).unwrap()[48..] == expected[..2].concat());
+    assert!(meta.answer_hash_request(&hash_request(&root, 2, 6, 2, 1)).unwrap()[48..] == expected[..3].concat());
+    assert!(meta.answer_hash_request(&hash_request(&root, 2, 6, 2, 0)).unwrap()[48..] == expected[..2].concat());
     // The whole layer needs no way up. Past the file it is the hash of nothing.
-    let whole = meta.hashes(&hash_request(&root, 2, 0, 16, 3)).unwrap();
+    let whole = meta.answer_hash_request(&hash_request(&root, 2, 0, 16, 3)).unwrap();
     assert!(whole[48..] == pieces.concat());
     assert_eq!(whole[48 + 9 * 32..48 + 10 * 32], pieces[15]);
-    let half = meta.hashes(&hash_request(&root, 2, 8, 8, 3)).unwrap();
+    let half = meta.answer_hash_request(&hash_request(&root, 2, 8, 8, 3)).unwrap();
     assert!(half[48..] == [&pieces[8..], &[layers[5][0]][..]].concat().concat());
 
     // Another file, another layer, a run that is not a power of two or
@@ -2827,9 +2828,9 @@ fn hands_out_piece_hashes_with_the_way_to_the_root() {
         hash_request(&root, 2, 0, 1024, 0),
     ];
     for request in refused {
-        assert_eq!(meta.hashes(&request), None, "{:?}", &request[32..]);
+        assert_eq!(meta.answer_hash_request(&request), None, "{:?}", &request[32..]);
     }
-    assert_eq!(meta.hashes(&request[..47]), None);
+    assert_eq!(meta.answer_hash_request(&request[..47]), None);
 }
 
 /// The hashes of single blocks are not kept; they are worked out from
@@ -3102,7 +3103,7 @@ async fn takes_piece_hashes_from_another_peer_than_the_metadata() {
                         stream.read_exact(&mut bytes).await.ok()?;
                         Handshake::from_bytes(&bytes).ok()?;
                         let peer_id = if with_metadata { *b"-XX0000-onlymetadata" } else { *b"-XX0000-onlyhashes00" };
-                        stream.write_all(&Handshake { reserved: wire::RESERVED_METADATA, info_hash, peer_id }.to_bytes()).await.ok()?;
+                        stream.write_all(&Handshake::without_fast(info_hash, peer_id).to_bytes()).await.ok()?;
                         let hello = match with_metadata {
                             true => format!("d1:md11:ut_metadatai3ee13:metadata_sizei{}ee", info.len()),
                             false => "d1:mdee".to_owned(),
@@ -3123,7 +3124,7 @@ async fn takes_piece_hashes_from_another_peer_than_the_metadata() {
                                 }
                                 Message::HashRequest(request) => {
                                     handed_out.fetch_add(1, Ordering::SeqCst);
-                                    Message::Hashes(meta.hashes(&request).expect("a request that can be served"))
+                                    Message::Hashes(meta.answer_hash_request(&request).expect("a request that can be served"))
                                 }
                                 _ => continue,
                             };
@@ -3352,7 +3353,7 @@ async fn tells_which_pieces_no_connected_peer_has() {
     let session = local_session().await;
     let alone = start(&session, &meta, &dir, Vec::new());
     tokio::time::sleep(Duration::from_millis(300)).await;
-    assert!(alone.absent().await.is_empty(), "with nobody connected there is nothing to say");
+    assert!(alone.absent().await.is_none(), "with nobody connected there is nothing to say");
     drop(alone);
 
     let leech = start(&session, &meta, &dir, vec![partial]);
@@ -3361,7 +3362,7 @@ async fn tells_which_pieces_no_connected_peer_has() {
     (0..pieces).filter(|index| ![0, 3].contains(index)).for_each(|index| expected[index / 8] |= 0x80 >> (index % 8));
     let mut absent = Vec::new();
     for _ in 0..300 {
-        absent = leech.absent().await;
+        absent = leech.absent().await.map(|field| field.as_bytes().to_vec()).unwrap_or_default();
         if absent == expected {
             break;
         }
@@ -3393,7 +3394,7 @@ async fn measures_a_torrent_of_very_many_pieces() {
 
     let seed_session = local_session().await;
     let began = std::time::Instant::now();
-    let mut seed = start(&seed_session, &meta, &seed_dir, Vec::new());
+    let seed = start(&seed_session, &meta, &seed_dir, Vec::new());
     tokio::time::timeout(Duration::from_secs(600), seed.wait_complete()).await.unwrap().unwrap();
     eprintln!("checked {PIECES} pieces in {:.1} s", began.elapsed().as_secs_f64());
 

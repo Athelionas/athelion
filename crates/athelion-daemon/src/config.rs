@@ -71,7 +71,7 @@ impl Default for Api {
     }
 }
 
-/// See `athelion_core::mse::Encryption`.
+/// See `athelion_core::session::Encryption`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Encryption {
@@ -81,7 +81,7 @@ pub enum Encryption {
     Require,
 }
 
-impl From<Encryption> for athelion_core::mse::Encryption {
+impl From<Encryption> for athelion_core::session::Encryption {
     fn from(mode: Encryption) -> Self {
         match mode {
             Encryption::Allow => Self::Allow,

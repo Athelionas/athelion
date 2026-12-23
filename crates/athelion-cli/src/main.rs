@@ -171,8 +171,8 @@ fn create(args: &[&str]) -> Result<(), Box<dyn Error>> {
     }
     let watched = std::io::IsTerminal::is_terminal(&std::io::stderr());
     let mut shown = u64::MAX;
-    let bytes = create::create(std::path::Path::new(path), &options, |done, total| {
-        let percent = done * 100 / total;
+    let made = create::create(std::path::Path::new(path), &options, |at| {
+        let percent = at.bytes_done * 100 / at.bytes_total;
         if watched && percent != shown {
             shown = percent;
             eprint!("\rhashing: {percent:3}%");
@@ -182,6 +182,7 @@ fn create(args: &[&str]) -> Result<(), Box<dyn Error>> {
     if watched {
         eprintln!();
     }
+    let bytes = made.bytes;
     let meta = Metainfo::from_bytes(&bytes)?;
     let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(out).map_err(|e| format!("{out}: {e}"))?;
     file.write_all(&bytes)?;

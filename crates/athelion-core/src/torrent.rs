@@ -19,6 +19,7 @@ use tokio::task::{JoinHandle, JoinSet, spawn_blocking};
 use tokio::time::timeout;
 use tracing::{debug, warn};
 
+use crate::InfoHash;
 use crate::bitfield::Bitfield;
 use crate::dht::Dht;
 use crate::ext::{self, Holepunch, MetadataMessage};
@@ -451,6 +452,10 @@ pub struct Torrent {
     file: Arc<Mutex<Option<Vec<u8>>>>,
     tuning: Arc<Tuning>,
     events: mpsc::Sender<Event>,
+    /// What the caller tells the torrent to do, passed on in order by a
+    /// task of its own, so that nothing is lost while the torrent is busy.
+    commands: mpsc::UnboundedSender<Event>,
+    meta: Arc<Mutex<Option<Arc<Metainfo>>>>,
     stop: Option<oneshot::Sender<()>>,
     task: JoinHandle<()>,
 }
@@ -490,7 +495,19 @@ impl Torrent {
         let (stop, mut stopped) = oneshot::channel();
         let resume = Arc::new(Mutex::new(None));
         let file = Arc::new(Mutex::new(None));
-        let commands = events.clone();
+        let known = Arc::new(Mutex::new(None));
+        let (commands, mut told) = mpsc::unbounded_channel();
+        {
+            let events = events.clone();
+            tokio::spawn(async move {
+                while let Some(event) = told.recv().await {
+                    if events.send(event).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        let handle_events = events.clone();
         let tuning = Arc::new(Tuning {
             down: RateLimiter::new(options.limit_down),
             up: RateLimiter::new(options.limit_up),
@@ -499,7 +516,7 @@ impl Torrent {
             edges_first: AtomicBool::new(options.edges_first),
         });
         let task = {
-            let (session, resume, file, tuning) = (session.clone(), resume.clone(), file.clone(), tuning.clone());
+            let (session, resume, file, tuning, known) = (session.clone(), resume.clone(), file.clone(), tuning.clone(), known.clone());
             tokio::spawn(async move {
                 let mut inbox = inbox;
                 let mut adopted = None;
@@ -550,6 +567,7 @@ impl Torrent {
                             (p.bytes_wanted, p.bytes_left) = (meta.total_length, meta.total_length);
                         });
                         let meta = Arc::new(meta);
+                        *known.lock().expect("metainfo lock") = Some(meta.clone());
                         run(meta, options, session, events, inbox, stopped, progress_tx.clone(), resume, tuning, adopted).await
                     }
                     Err(error) => Err(error),
@@ -563,7 +581,24 @@ impl Torrent {
                 }
             })
         };
-        Torrent { info_hash, session, progress, resume, file, tuning, events: commands, stop: Some(stop), task }
+        Torrent { info_hash, session, progress, resume, file, tuning, events: handle_events, commands, meta: known, stop: Some(stop), task }
+    }
+
+    /// Tells the torrent to do something; taken in the order given.
+    fn command(&self, event: Event) {
+        let _ = self.commands.send(event);
+    }
+
+    /// The info-hash the torrent was added by: its primary one.
+    pub fn info_hash(&self) -> InfoHash {
+        self.info_hash
+    }
+
+    /// What the torrent consists of: at once for one added from a torrent
+    /// file, once the metadata has been fetched and verified for a magnet
+    /// link. Its [`Metainfo::hashes`] name every swarm the torrent is in.
+    pub fn metainfo(&self) -> Option<Arc<Metainfo>> {
+        self.meta.lock().expect("metainfo lock").clone()
     }
 
     /// The pieces being downloaded at the moment, lowest first. The
@@ -580,16 +615,15 @@ impl Torrent {
     }
 
     /// The pieces still to be downloaded that none of the connected peers
-    /// has, as a bitfield, first piece in the highest bit. Empty while
-    /// no peer is connected, when it would say nothing, and for a
-    /// torrent with web seeds, which have every piece.
-    pub fn absent(&self) -> impl Future<Output = Vec<u8>> + Send + 'static {
+    /// has. `None` while no peer is connected, when it would say nothing,
+    /// and for a torrent with web seeds, which have every piece.
+    pub fn absent(&self) -> impl Future<Output = Option<Bitfield>> + Send + 'static {
         let events = self.events.clone();
         async move {
             let (reply, answer) = oneshot::channel();
             match events.send(Event::ListAbsent(reply)).await {
-                Ok(()) => answer.await.unwrap_or_default(),
-                Err(_) => Vec::new(),
+                Ok(()) => answer.await.ok().flatten(),
+                Err(_) => None,
             }
         }
     }
@@ -614,7 +648,7 @@ impl Torrent {
     /// downloaded is kept. Of a file named twice the last counts.
     pub fn set_file_priorities(&self, priorities: &[(usize, Priority)]) {
         let (unwanted, high, low) = by_priority(priorities);
-        let _ = self.events.try_send(Event::SetFiles { unwanted, high, low });
+        self.command(Event::SetFiles { unwanted, high, low });
     }
 
     /// The web seeds and how each is doing. Empty while the torrent is
@@ -646,7 +680,7 @@ impl Torrent {
     /// Replaces the tracker tiers. Tiers that stay the same keep running;
     /// removed trackers are not told that the torrent stopped.
     pub fn set_trackers(&self, tiers: Vec<Vec<String>>) {
-        let _ = self.events.try_send(Event::SetTrackers(tiers));
+        self.command(Event::SetTrackers(tiers));
     }
 
     /// Changes the limits on payload data for this torrent, in bytes per
@@ -684,7 +718,7 @@ impl Torrent {
     /// Closes the connection to a peer. The peer is not banned: it may
     /// connect again, or be found again through a tracker or the DHT.
     pub fn disconnect(&self, addr: SocketAddr) {
-        let _ = self.events.try_send(Event::Disconnect(addr));
+        self.command(Event::Disconnect(addr));
     }
 
     /// Calls on peers at the addresses given, before those found
@@ -693,12 +727,12 @@ impl Torrent {
     /// addresses and its bans hold for them as for any peer. Nothing
     /// happens while the torrent is still being checked.
     pub fn add_peers(&self, peers: Vec<SocketAddr>) {
-        let _ = self.events.try_send(Event::Named(peers));
+        self.command(Event::Named(peers));
     }
 
     /// Announces to the trackers now, unless that happened within the last minute.
     pub fn reannounce(&self) {
-        let _ = self.events.try_send(Event::Reannounce);
+        self.command(Event::Reannounce);
     }
 
     /// For a torrent added by magnet link: the contents of its `.torrent`
@@ -721,9 +755,9 @@ impl Torrent {
     /// Waits until every piece of the files selected is downloaded and
     /// verified. The torrent keeps seeding afterwards. An error is returned
     /// when the torrent stops first, by a call, a failure or its end.
-    pub async fn wait_complete(&mut self) -> Result<(), Error> {
+    pub async fn wait_complete(&self) -> Result<(), Error> {
         let done = |p: &Progress| matches!(p.state, State::Seeding | State::Error);
-        match self.progress.wait_for(done).await {
+        match self.progress.clone().wait_for(done).await {
             Ok(progress) => match &progress.error {
                 Some(error) => Err(Error::Failed(error.clone())),
                 None => Ok(()),
@@ -841,7 +875,7 @@ pub(crate) enum Event {
     },
     ListPeers(oneshot::Sender<Vec<PeerInfo>>),
     ListFetching(oneshot::Sender<Vec<u32>>),
-    ListAbsent(oneshot::Sender<Vec<u8>>),
+    ListAbsent(oneshot::Sender<Option<Bitfield>>),
     ListWebSeeds(oneshot::Sender<Vec<WebSeedInfo>>),
     ListTrackers(oneshot::Sender<Vec<TrackerInfo>>),
     SetFiles {
@@ -1687,7 +1721,7 @@ impl Actor {
                 let _ = reply.send(self.web_status.lock().expect("web seed status lock").clone());
             }
             Event::ListAbsent(reply) => {
-                let mut absent = Vec::new();
+                let mut absent = None;
                 if !self.peers.is_empty() && self.meta.web_seeds.is_empty() {
                     let mut field = Bitfield::new(self.availability.len() as u32);
                     for (index, _) in self.availability.iter().enumerate().filter(|(_, peers)| **peers == 0) {
@@ -1695,7 +1729,7 @@ impl Actor {
                             field.set(index as u32);
                         }
                     }
-                    absent = field.as_bytes().to_vec();
+                    absent = Some(field);
                 }
                 let _ = reply.send(absent);
             }
@@ -2574,7 +2608,7 @@ impl Actor {
                         });
                         return true;
                     }
-                    let answer = trees.hashes(&request).filter(|_| within);
+                    let answer = trees.answer_hash_request(&request).filter(|_| within);
                     peer.send(match answer {
                         Some(answer) => Message::Hashes(answer),
                         None => Message::HashReject(request),

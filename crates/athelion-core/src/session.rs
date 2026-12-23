@@ -16,11 +16,13 @@ use tracing::{debug, warn};
 
 use crate::InfoHash;
 use crate::dht::{self, Dht};
+pub use crate::limiter::RateGroup;
 use crate::limiter::RateLimiter;
 use crate::lsd::Lsd;
 use crate::magnet::Magnet;
 use crate::metainfo::Metainfo;
-use crate::mse::{self, Encryption, Transport};
+pub use crate::mse::Encryption;
+use crate::mse::{self, Transport};
 use crate::natpmp;
 use crate::torrent::{Error, Event, Options, Source, Torrent};
 use crate::tracker;
@@ -438,6 +440,17 @@ impl Inner {
     }
 }
 
+/// Tells a torrent of something it must not miss: at once if it has
+/// room for it, and as soon as it has otherwise.
+fn tell(events: &mpsc::Sender<Event>, event: Event) {
+    if let Err(mpsc::error::TrySendError::Full(event)) = events.try_send(event) {
+        let events = events.clone();
+        tokio::spawn(async move {
+            let _ = events.send(event).await;
+        });
+    }
+}
+
 impl Session {
     /// Starts listening for peers on `addr`. Port 0 picks a free port.
     pub async fn bind(addr: SocketAddr, settings: Settings) -> std::io::Result<Self> {
@@ -693,7 +706,7 @@ impl Session {
             offenders.entry(ip).or_default().permanent = true;
         }
         for events in self.inner.torrents.lock().expect("registry lock").values() {
-            let _ = events.try_send(Event::Banned(Network::single(ip)));
+            tell(events, Event::Banned(Network::single(ip)));
         }
         true
     }
@@ -719,7 +732,7 @@ impl Session {
             }
         }
         for events in self.inner.torrents.lock().expect("registry lock").values() {
-            let _ = events.try_send(Event::Banned(range));
+            tell(events, Event::Banned(range));
         }
         true
     }

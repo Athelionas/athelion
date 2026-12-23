@@ -11,10 +11,10 @@ pub const BLOCK_SIZE: u32 = 16 * 1024;
 /// The length of a handshake in bytes.
 pub const HANDSHAKE_LEN: usize = 68;
 /// Reserved bits we set: the extension protocol (BEP 10).
-pub const RESERVED: [u8; 8] = [0, 0, 0, 0, 0, 0x10, 0, 0x04];
+pub(crate) const RESERVED: [u8; 8] = [0, 0, 0, 0, 0, 0x10, 0, 0x04];
 /// The reserved bytes of a peer that speaks the extension protocol
 /// without the fast extension, as some do that only want metadata.
-pub const RESERVED_METADATA: [u8; 8] = [0, 0, 0, 0, 0, 0x10, 0, 0];
+const RESERVED_METADATA: [u8; 8] = [0, 0, 0, 0, 0, 0x10, 0, 0];
 const PROTOCOL: &[u8; 19] = b"BitTorrent protocol";
 
 /// Why reading or writing the peer protocol failed.
@@ -68,6 +68,18 @@ pub struct Handshake {
 }
 
 impl Handshake {
+    /// The handshake this crate sends: with the extension protocol
+    /// (BEP 10) and the fast extension (BEP 6) announced.
+    pub fn new(info_hash: [u8; 20], peer_id: [u8; 20]) -> Self {
+        Handshake { reserved: RESERVED, info_hash, peer_id }
+    }
+
+    /// The handshake of a peer that speaks the extension protocol
+    /// without the fast extension, as some do that only want metadata.
+    pub fn without_fast(info_hash: [u8; 20], peer_id: [u8; 20]) -> Self {
+        Handshake { reserved: RESERVED_METADATA, info_hash, peer_id }
+    }
+
     /// Whether the peer speaks the extension protocol (BEP 10).
     pub fn supports_extensions(&self) -> bool {
         self.reserved[5] & 0x10 != 0

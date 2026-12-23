@@ -6,14 +6,14 @@ use crate::bitfield::Bitfield;
 
 /// A file's length and modification time (seconds and nanoseconds since
 /// the Unix epoch).
-pub type Stamp = (u64, i64, u32);
+pub(crate) type Stamp = (u64, i64, u32);
 
 const MAGIC: &[u8; 4] = b"ATR1";
 const STAMP_LEN: usize = 20;
 
 /// The verified pieces, followed by the stamps of the stored files if
 /// they are known to match those pieces.
-pub fn encode(have: &Bitfield, stamps: Option<&[Stamp]>) -> Vec<u8> {
+pub(crate) fn encode(have: &Bitfield, stamps: Option<&[Stamp]>) -> Vec<u8> {
     let mut bytes = have.as_bytes().to_vec();
     if let Some(stamps) = stamps {
         bytes.extend_from_slice(MAGIC);
@@ -30,7 +30,7 @@ pub fn encode(have: &Bitfield, stamps: Option<&[Stamp]>) -> Vec<u8> {
 /// Reads resume data for a torrent of `pieces` pieces. Data without
 /// stamps, as written while a torrent is being changed or by earlier
 /// versions, is accepted too.
-pub fn decode(resume: &[u8], pieces: u32) -> Option<(Bitfield, Option<Vec<Stamp>>)> {
+pub(crate) fn decode(resume: &[u8], pieces: u32) -> Option<(Bitfield, Option<Vec<Stamp>>)> {
     let (have, rest) = resume.split_at_checked(pieces.div_ceil(8) as usize)?;
     let have = Bitfield::from_bytes(have, pieces)?;
     if rest.is_empty() {

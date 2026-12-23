@@ -40,7 +40,7 @@ pub fn aside_path(relative: &Path) -> PathBuf {
 
 /// What was found on disk when the storage was opened.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Presence {
+pub(crate) enum Presence {
     /// No file held any data.
     Fresh,
     /// Every file existed at exactly its expected length.
@@ -51,7 +51,7 @@ pub enum Presence {
 
 /// The files of one torrent below a root directory, addressed by offset into the torrent's data.
 #[derive(Debug)]
-pub struct Storage {
+pub(crate) struct Storage {
     root: PathBuf,
     files: Vec<FileEntry>,
     open: Mutex<Handles>,
@@ -66,6 +66,21 @@ struct Handles {
     order: VecDeque<usize>,
     /// The files that are kept aside, by index; see [`aside_path`].
     aside: Vec<bool>,
+}
+
+/// How [`Entry::open`] opens a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Open {
+    /// For reading; the file must be there.
+    Read,
+    /// For reading and writing; the file must be there.
+    Write,
+    /// For reading and writing; the file is made if it is missing.
+    WriteOrCreate,
+    /// For reading and writing a file that is made now; one that is
+    /// there already is an error.
+    CreateNew,
 }
 
 /// A place below a root directory, held by its directory and not by its
@@ -95,7 +110,7 @@ pub struct Found {
 /// Sets the room for a file of `length` bytes apart on the disk. A file
 /// system that cannot do that is used as it is.
 fn set_apart(place: &Entry, length: u64) -> io::Result<()> {
-    match fallocate(place.open(true, false, false)?, FallocateFlags::empty(), 0, length) {
+    match fallocate(place.open(Open::Write)?, FallocateFlags::empty(), 0, length) {
         Ok(()) | Err(Errno::OPNOTSUPP | Errno::NOSYS | Errno::INVAL) => Ok(()),
         Err(error) => Err(io::Error::new(io::Error::from(error).kind(), format!("no room could be set apart for {}: {error}", place.path().display()))),
     }
@@ -202,12 +217,11 @@ impl Entry {
         Ok(Entry { dir: self.dir.try_clone()?, path: self.path.with_file_name(&name), name })
     }
 
-    /// Opens the file: for reading, also for writing with `write`, made
-    /// if missing with `create`, and only if missing with `create_new`.
-    pub fn open(&self, write: bool, create: bool, create_new: bool) -> io::Result<File> {
-        let mut flags = OFlags::NOFOLLOW | OFlags::CLOEXEC | if write { OFlags::RDWR } else { OFlags::RDONLY };
-        flags.set(OFlags::CREATE, create || create_new);
-        flags.set(OFlags::EXCL, create_new);
+    /// Opens the file as `how` says.
+    pub fn open(&self, how: Open) -> io::Result<File> {
+        let mut flags = OFlags::NOFOLLOW | OFlags::CLOEXEC | if how == Open::Read { OFlags::RDONLY } else { OFlags::RDWR };
+        flags.set(OFlags::CREATE, matches!(how, Open::WriteOrCreate | Open::CreateNew));
+        flags.set(OFlags::EXCL, how == Open::CreateNew);
         match openat(&self.dir, &self.name, flags, Mode::from_raw_mode(0o666)) {
             Ok(file) => Ok(File::from(file)),
             Err(Errno::LOOP) => Err(link_error(&self.path)),
@@ -270,6 +284,7 @@ impl Storage {
     /// The files numbered in `unwanted` are made out of sight (see
     /// [`aside_path`]) unless they are in their place already, and a file
     /// found out of sight that is wanted now is put in its place.
+    #[cfg(test)]
     pub fn open(root: &Path, meta: &Metainfo, unwanted: &[usize]) -> io::Result<(Self, Presence)> {
         Self::open_with(root, meta, unwanted, false)
     }
@@ -308,7 +323,7 @@ impl Storage {
             any_data |= before.is_some_and(|len| len > 0);
             all_exact &= before == Some(entry.length);
             if before != Some(entry.length) {
-                place.open(true, true, false)?.set_len(entry.length)?;
+                place.open(Open::WriteOrCreate)?.set_len(entry.length)?;
             }
             if reserve && entry.length > 0 && !unwanted.contains(&index) {
                 set_apart(&place, entry.length)?;
@@ -432,7 +447,7 @@ impl Storage {
         {
             return Ok(file.clone());
         }
-        let file = Arc::new(Entry::find(&self.root, &self.relative(index, &open.aside), false)?.open(write, false, false)?);
+        let file = Arc::new(Entry::find(&self.root, &self.relative(index, &open.aside), false)?.open(if write { Open::Write } else { Open::Read })?);
         if open.files.insert(index, (file.clone(), write)).is_none() {
             open.order.push_back(index);
             if open.order.len() > MAX_OPEN_FILES
@@ -638,7 +653,7 @@ mod tests {
 
         // What is done through the place is done in the directory found.
         assert_eq!(place.found().unwrap(), None);
-        place.open(true, true, false).unwrap().write_all_at(b"ours", 0).unwrap();
+        place.open(Open::WriteOrCreate).unwrap().write_all_at(b"ours", 0).unwrap();
         assert_eq!(std::fs::read(dir.join("moved/f")).unwrap(), b"ours");
         assert_eq!(std::fs::read(outside.join("f")).unwrap(), b"theirs", "untouched behind the link");
         place.remove_file().unwrap();
@@ -650,7 +665,7 @@ mod tests {
         // deleting it deletes the link.
         std::os::unix::fs::symlink(outside.join("f"), dir.join("moved/f")).unwrap();
         let place = Entry::find(&dir, Path::new("moved/f"), false).unwrap();
-        assert!(place.open(false, false, false).unwrap_err().to_string().contains("symbolic link"));
+        assert!(place.open(Open::Read).unwrap_err().to_string().contains("symbolic link"));
         assert!(place.found().is_err());
         place.remove_file().unwrap();
         assert!(outside.join("f").exists());

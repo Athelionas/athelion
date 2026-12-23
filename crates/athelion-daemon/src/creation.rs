@@ -8,7 +8,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use athelion_core::create::{self, Format, MAX_PIECE_LENGTH, MIN_PIECE_LENGTH};
-use athelion_core::metainfo::Metainfo;
 use serde::{Deserialize, Serialize};
 use tokio::task::spawn_blocking;
 use tracing::{info, warn};
@@ -192,9 +191,9 @@ impl Manager {
             }
             let (stopping, data) = (manager.stopping.clone(), path.clone());
             let made = spawn_blocking(move || {
-                create::create(&data, &options, |done, total| {
-                    counted.0.store(done, Ordering::Relaxed);
-                    counted.1.store(total, Ordering::Relaxed);
+                create::create(&data, &options, |at| {
+                    counted.0.store(at.bytes_done, Ordering::Relaxed);
+                    counted.1.store(at.bytes_total, Ordering::Relaxed);
                     match stop.load(Ordering::Relaxed) || stopping.load(Ordering::Relaxed) {
                         true => std::ops::ControlFlow::Break(()),
                         false => std::ops::ControlFlow::Continue(()),
@@ -203,8 +202,8 @@ impl Manager {
             })
             .await
             .expect("making a torrent panicked");
-            let file = match made {
-                Ok(file) => file,
+            let (file, torrent) = match made {
+                Ok(made) => (made.bytes, Some(hex(&made.hashes.primary()))),
                 Err(error) => {
                     let stage = if matches!(error, create::Error::Stopped) { Stage::Stopped } else { Stage::Failed };
                     if stage == Stage::Failed {
@@ -214,7 +213,6 @@ impl Manager {
                     return;
                 }
             };
-            let torrent = Metainfo::from_bytes(&file).ok().map(|meta| hex(&meta.info_hash));
             info!(path = %path.display(), torrent = torrent.as_deref(), "made a torrent");
             // Kept before it is added, so that it can be fetched whatever comes of that.
             let kept = manager.creation(id, |creation| {

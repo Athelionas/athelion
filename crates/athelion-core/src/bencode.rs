@@ -151,7 +151,7 @@ pub fn decode(input: &[u8]) -> Result<Value<'_>, Error> {
 /// Decodes one bencoded value at the start of the input and returns it with
 /// the bytes that follow it. Extension messages carry raw data after a
 /// dictionary this way.
-pub fn decode_prefix(input: &[u8]) -> Result<(Value<'_>, &[u8]), Error> {
+pub(crate) fn decode_prefix(input: &[u8]) -> Result<(Value<'_>, &[u8]), Error> {
     let mut parser = Parser { input, pos: 0 };
     let value = parser.value(0)?;
     Ok((value, &input[parser.pos..]))

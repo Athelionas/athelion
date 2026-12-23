@@ -18,7 +18,7 @@ use crate::{InfoHash, InfoHashes};
 
 /// Upper bound on the piece length. Real torrents stay far below this; the
 /// limit keeps a hostile torrent from forcing huge per-piece buffers.
-pub const MAX_PIECE_LENGTH: u32 = 256 * 1024 * 1024;
+pub(crate) const MAX_PIECE_LENGTH: u32 = 256 * 1024 * 1024;
 
 /// The size of the blocks BitTorrent v2 hashes a file in.
 const V2_BLOCK: usize = 16 * 1024;
@@ -254,7 +254,7 @@ impl Metainfo {
     /// the request followed by the hashes, or `None` if it is one that
     /// is not served. Only the hashes of pieces are handed out, with as
     /// much of the way up to the file's root as was asked for.
-    pub fn hashes(&self, request: &[u8]) -> Option<Vec<u8>> {
+    pub fn answer_hash_request(&self, request: &[u8]) -> Option<Vec<u8>> {
         let Pieces::V2 { roots, layers } = &self.pieces else { return None };
         if request.len() != 48 {
             return None;
@@ -588,7 +588,7 @@ impl Metainfo {
     /// Builds the bytes of a `.torrent` file from a raw `info` dictionary,
     /// as obtained from peers for a magnet link, and tracker URLs. A
     /// BitTorrent v2 torrent needs its `piece layers` as well, encoded.
-    pub fn torrent_file(info: &[u8], trackers: &[String], web_seeds: &[String], piece_layers: Option<&[u8]>) -> Vec<u8> {
+    pub(crate) fn torrent_file(info: &[u8], trackers: &[String], web_seeds: &[String], piece_layers: Option<&[u8]>) -> Vec<u8> {
         let mut out = b"d".to_vec();
         if !trackers.is_empty() {
             let tiers = trackers.iter().map(|url| Item::List(vec![Item::bytes(url)])).collect();

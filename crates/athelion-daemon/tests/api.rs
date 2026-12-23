@@ -169,7 +169,7 @@ async fn renames_files_and_directories_through_the_api() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, data).unwrap();
     }
-    let torrent = athelion_core::create::create(&downloads.join("pack"), &Default::default(), |_, _| std::ops::ControlFlow::Continue(())).unwrap();
+    let torrent = athelion_core::create::create(&downloads.join("pack"), &Default::default(), |_| std::ops::ControlFlow::Continue(())).unwrap().bytes;
     let id = auth::hex(&Metainfo::from_bytes(&torrent).unwrap().info_hash);
     assert_eq!(daemon.send(Method::POST, "/torrents", cookie, torrent).await.status(), StatusCode::CREATED);
     daemon.wait_for_state(cookie, "seeding").await;
@@ -423,7 +423,7 @@ async fn settles_a_renaming_that_was_cut_short() {
         std::fs::create_dir_all(downloads.join("pack")).unwrap();
         std::fs::write(downloads.join("pack").join(path), data).unwrap();
     }
-    let torrent = athelion_core::create::create(&downloads.join("pack"), &Default::default(), |_, _| std::ops::ControlFlow::Continue(())).unwrap();
+    let torrent = athelion_core::create::create(&downloads.join("pack"), &Default::default(), |_| std::ops::ControlFlow::Continue(())).unwrap().bytes;
     let meta = Metainfo::from_bytes(&torrent).unwrap();
     // As the end left it: the first file has its new name, the second has
     // both (linked, not yet unlinked), the third still its old one; the
@@ -475,9 +475,9 @@ async fn a_download_that_receives_nothing_gives_up_its_place() {
     };
     // Two megabytes that a separate session seeds, and five bytes nobody has.
     std::fs::write(seed_dir.join("large.bin"), (0..2_000_000u32).map(|i| (i % 251) as u8).collect::<Vec<u8>>()).unwrap();
-    let large = athelion_core::create::create(&seed_dir.join("large.bin"), &Default::default(), |_, _| std::ops::ControlFlow::Continue(())).unwrap();
+    let large = athelion_core::create::create(&seed_dir.join("large.bin"), &Default::default(), |_| std::ops::ControlFlow::Continue(())).unwrap().bytes;
     let seed_session = Session::bind("127.0.0.1:0".parse().unwrap(), settings.clone()).await.unwrap();
-    let mut seed = seed_session.add(Metainfo::from_bytes(&large).unwrap(), Options::new(seed_dir)).unwrap();
+    let seed = seed_session.add(Metainfo::from_bytes(&large).unwrap(), Options::new(seed_dir)).unwrap();
     seed.wait_complete().await.unwrap();
     let mut small = b"d4:infod6:lengthi5e4:name5:hello12:piece lengthi16384e6:pieces20:".to_vec();
     small.extend_from_slice(&[0xaa, 0xf4, 0xc6, 0x1d, 0xdc, 0xc5, 0xe8, 0xa2, 0xda, 0xbe, 0xde, 0x0f, 0x3b, 0x48, 0x2c, 0xd9, 0xae, 0xa9, 0x43, 0x4d]);
@@ -1217,7 +1217,7 @@ async fn adds_magnet_links_through_the_api() {
     std::fs::create_dir_all(&seed_dir).unwrap();
     std::fs::write(seed_dir.join("hello"), b"hello").unwrap();
     let seed_session = Session::bind("127.0.0.1:0".parse().unwrap(), settings).await.unwrap();
-    let mut seed = seed_session
+    let seed = seed_session
         .add(meta.clone(), {
             let mut it = Options::new(seed_dir);
             it.peers = vec![];
@@ -1313,7 +1313,7 @@ async fn selects_files_limits_rates_and_lists_peers() {
         it.resume = None;
         it
     };
-    let mut seed = seed_session.add(meta.clone(), options).unwrap();
+    let seed = seed_session.add(meta.clone(), options).unwrap();
     seed.wait_complete().await.unwrap();
 
     // A torrent file tells what it holds without being added.
@@ -1804,7 +1804,7 @@ async fn a_paused_magnet_link_learns_its_files_and_downloads_nothing() {
     std::fs::create_dir_all(&seed_dir).unwrap();
     std::fs::write(seed_dir.join("hello"), b"hello").unwrap();
     let seed_session = Session::bind("127.0.0.1:0".parse().unwrap(), settings).await.unwrap();
-    let mut seed = seed_session.add(meta.clone(), Options::new(seed_dir)).unwrap();
+    let seed = seed_session.add(meta.clone(), Options::new(seed_dir)).unwrap();
     seed.wait_complete().await.unwrap();
     let id = auth::hex(&meta.info_hash);
     let uri = format!("magnet:?xt=urn:btih:{id}&x.pe=127.0.0.1:{}", seed_session.port());
@@ -1883,7 +1883,7 @@ async fn saves_elsewhere_moves_data_and_bans_addresses() {
     std::fs::create_dir_all(&seed_dir).unwrap();
     std::fs::write(seed_dir.join("hello"), b"hello").unwrap();
     let seed_session = Session::bind("127.0.0.1:0".parse().unwrap(), settings).await.unwrap();
-    let mut seed = seed_session.add(meta.clone(), Options::new(seed_dir)).unwrap();
+    let seed = seed_session.add(meta.clone(), Options::new(seed_dir)).unwrap();
     seed.wait_complete().await.unwrap();
     let id = auth::hex(&meta.info_hash);
     let uri = format!("magnet:?xt=urn:btih:{id}&x.pe=127.0.0.1:{}", seed_session.port());
@@ -2098,7 +2098,7 @@ async fn applies_torrent_options_and_stops_seeding_at_its_limits() {
     std::fs::create_dir_all(&seed_dir).unwrap();
     std::fs::write(seed_dir.join("hello"), b"hello").unwrap();
     let seed_session = Session::bind("127.0.0.1:0".parse().unwrap(), settings).await.unwrap();
-    let mut seed = seed_session.add(meta.clone(), Options::new(seed_dir)).unwrap();
+    let seed = seed_session.add(meta.clone(), Options::new(seed_dir)).unwrap();
     seed.wait_complete().await.unwrap();
     let id = auth::hex(&meta.info_hash);
     let uri = format!("magnet:?xt=urn:btih:{id}&x.pe=127.0.0.1:{}", seed_session.port());

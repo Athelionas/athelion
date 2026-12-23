@@ -15,7 +15,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         it.comment = Some("made with athelion-core".into());
         it
     };
-    let torrent = create(Path::new(&data), &options, |_done, _total| std::ops::ControlFlow::Continue(()))?;
-    std::fs::write(&out, torrent)?;
+    let torrent = create(Path::new(&data), &options, |_| std::ops::ControlFlow::Continue(()))?;
+    std::fs::write(&out, torrent.bytes)?;
     Ok(())
 }

@@ -8,11 +8,11 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use athelion_core::RateGroup;
 use athelion_core::bitfield::Bitfield;
 use athelion_core::magnet::{self, Magnet};
 use athelion_core::metainfo::{self, Metainfo};
 use athelion_core::resume;
+use athelion_core::session::RateGroup;
 use athelion_core::session::{Network, Session};
 use athelion_core::storage;
 use athelion_core::torrent::{Options, PeerInfo, Priority, Progress, State, Torrent, TrackerInfo, TrackerState, WebSeedState, wanted_pieces};
@@ -1258,10 +1258,10 @@ impl Manager {
         // And which nobody connected has: none, where that is not known.
         let size = underway.as_bytes().len();
         let absent = match absent {
-            Some(absent) => absent.await,
-            None => Vec::new(),
+            Some(absent) => absent.await.map(|field| field.as_bytes().to_vec()),
+            None => None,
         };
-        let absent = if absent.len() == size { absent } else { vec![0; size] };
+        let absent = absent.filter(|field| field.len() == size).unwrap_or_else(|| vec![0; size]);
         Some((total, have.as_bytes().to_vec(), underway.as_bytes().to_vec(), absent))
     }
 
@@ -1841,7 +1841,7 @@ impl Manager {
     /// runs: how they are obfuscated, how many there may be for all
     /// torrents together, and, where uTP is spoken, whether it is tried
     /// before TCP. Connections there are stay as they are.
-    pub fn set_connections(&self, encryption: athelion_core::mse::Encryption, max_connections: usize, utp_first: Option<bool>) {
+    pub fn set_connections(&self, encryption: athelion_core::session::Encryption, max_connections: usize, utp_first: Option<bool>) {
         self.session.set_encryption(encryption);
         self.session.set_max_connections(max_connections);
         if let Some(first) = utp_first {
@@ -3099,8 +3099,8 @@ fn copy_across(source: &storage::Entry, target: &storage::Entry, stop: &AtomicBo
 fn copy_sparse(source: &storage::Entry, target: &storage::Entry, stop: &AtomicBool) -> std::io::Result<()> {
     use std::io::{Read, Seek, SeekFrom, Write};
     const STRETCH: usize = 64 * 1024;
-    let mut from = source.open(false, false, false)?;
-    let mut to = target.open(true, false, true)?;
+    let mut from = source.open(storage::Open::Read)?;
+    let mut to = target.open(storage::Open::CreateNew)?;
     let mut buffer = vec![0u8; STRETCH];
     let mut length = 0u64;
     loop {

@@ -13,7 +13,7 @@ use athelion_core::metainfo::Metainfo;
 use athelion_core::session::{Session, Settings};
 use athelion_core::torrent::{Options, State, Torrent};
 use athelion_core::tracker::Policy;
-use athelion_core::wire::{self, HANDSHAKE_LEN, Handshake, Message, RESERVED_METADATA};
+use athelion_core::wire::{self, HANDSHAKE_LEN, Handshake, Message};
 use sha1::{Digest, Sha1};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -168,7 +168,7 @@ async fn magnet_finds_its_peers_through_the_dht() {
 }
 
 async fn handshake(stream: &mut TcpStream, info_hash: [u8; 20], peer_id: [u8; 20], read_first: bool) {
-    let ours = Handshake { reserved: RESERVED_METADATA, info_hash, peer_id }.to_bytes();
+    let ours = Handshake::without_fast(info_hash, peer_id).to_bytes();
     let mut theirs = [0u8; HANDSHAKE_LEN];
     if read_first {
         stream.read_exact(&mut theirs).await.unwrap();
