@@ -189,7 +189,7 @@ podman run -d --name athelion --systemd=always \
   -p 127.0.0.1:8080:8080 -p 6881:6881 -p 6881:6881/udp \
   -v athelion-data:/var/lib/athelion -v "$PWD/packaging/arch:/pkg:ro" \
   docker.io/library/archlinux:latest /sbin/init
-podman exec athelion pacman -U --noconfirm /pkg/athelion-0.2.0-1-x86_64.pkg.tar.zst
+podman exec athelion pacman -U --noconfirm /pkg/athelion-0.3.0-1-x86_64.pkg.tar.zst
 podman exec athelion sed -i 's/^listen = "127.0.0.1:8080"/listen = "0.0.0.0:8080"/' /etc/athelion/config.toml
 podman exec -it athelion runuser -u athelion -- athelion-daemon set-password
 podman exec athelion systemctl enable --now athelion

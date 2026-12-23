@@ -62,8 +62,7 @@ about one that is not.
   signatures change between versions while the client built on it grows.
   The crate is not published on a registry.
 - **Not supported:** WebSocket trackers and WebRTC peers (WebTorrent),
-  proxies, and super-seeding. Torrent files are written in the first
-  version of the format only.
+  proxies, and super-seeding.
 
 ## Licence
 

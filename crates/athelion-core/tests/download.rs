@@ -2333,6 +2333,44 @@ fn reads_bittorrent_v2_torrents() {
     assert_eq!((lone.files.len(), lone.files[0].path.display().to_string(), lone.pieces.len()), (1, "tiny".to_owned(), 1));
 }
 
+/// Torrents made by this crate in the second version of the format, alone
+/// and with the first beside it, are seeded and downloaded like any other,
+/// in each of their readings.
+#[tokio::test(flavor = "multi_thread")]
+async fn downloads_the_newer_torrents_this_crate_makes() {
+    use athelion_core::create::{Format, Options as Making, create};
+    let seed_dir = temp_dir("made-seed");
+    let contents: [(&str, Vec<u8>); 3] = [
+        ("a.bin", (0..150_000u32).map(|i| (i % 251) as u8).collect()),
+        ("deep/b.bin", (0..70_001u32).map(|i| (i % 241) as u8).collect()),
+        ("small", vec![9u8; 77]),
+    ];
+    for (path, data) in &contents {
+        let path = seed_dir.join("made").join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, data).unwrap();
+    }
+    let make = |format| create(&seed_dir.join("made"), &Making { format, piece_length: Some(32 * 1024), ..Making::default() }, |_, _| {}).unwrap();
+    let (newer, both) = (make(Format::V2), make(Format::Hybrid));
+    let readings = [Metainfo::from_bytes(&newer).unwrap(), Metainfo::from_bytes(&both).unwrap(), Metainfo::from_bytes_v2(&both).unwrap()];
+    assert_eq!(readings.iter().map(Metainfo::is_v2).collect::<Vec<_>>(), [true, false, true]);
+    for (number, meta) in readings.iter().enumerate() {
+        let seed_session = local_session().await;
+        let mut seed = start(&seed_session, meta, &seed_dir, Vec::new());
+        complete(&mut seed).await;
+        let leech_session = local_session().await;
+        let leech_dir = temp_dir(&format!("made-leech-{number}"));
+        let mut leech = start(&leech_session, meta, &leech_dir, vec![([127, 0, 0, 1], seed_session.port()).into()]);
+        complete(&mut leech).await;
+        for (path, data) in &contents {
+            assert!(std::fs::read(leech_dir.join("made").join(path)).unwrap() == *data, "reading {number}: {path}");
+        }
+        assert_eq!(leech.progress().borrow().bytes_done, seed.progress().borrow().bytes_done);
+        std::fs::remove_dir_all(leech_dir).unwrap();
+    }
+    std::fs::remove_dir_all(seed_dir).unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn downloads_a_bittorrent_v2_torrent() {
     let files = v2_files();

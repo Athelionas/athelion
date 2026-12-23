@@ -83,7 +83,9 @@ fn main() -> ExitCode {
             eprintln!(
                 "       athelion download [{PRIVATE_FLAG}] [{NO_DHT_FLAG}] [{LOCAL_FLAG}] [{MAP_FLAG}] [{NO_RESUME_FLAG}] [{LISTEN_FLAG} <address:port>] <file.torrent | magnet-link> <directory> [peer-address...]"
             );
-            eprintln!("       athelion create [--private] [--piece-length <KiB>] [--tracker <address>]... [--web-seed <address>]...");
+            eprintln!(
+                "       athelion create [--private] [--format <v1 | v2 | hybrid>] [--piece-length <KiB>] [--tracker <address>]... [--web-seed <address>]..."
+            );
             eprintln!("                       [--comment <text>] [--source <text>] [--name <name>] <file | directory> <new.torrent>");
             eprintln!("       athelion remote status | list [--json] | add [--paused] <file.torrent | magnet-link> [directory] | pause <id> | resume <id>");
             eprintln!("                       | recheck <id> | announce <id> | remove <id> [--delete-data]");
@@ -134,6 +136,14 @@ fn create(args: &[&str]) -> Result<(), Box<dyn Error>> {
         let mut value = || args.next().ok_or_else(|| format!("{arg} needs a value"));
         match arg {
             "--private" => options.private = true,
+            "--format" => {
+                options.format = match value()? {
+                    "v1" => create::Format::V1,
+                    "v2" => create::Format::V2,
+                    "hybrid" => create::Format::Hybrid,
+                    _ => return Err("the format is v1, v2 or hybrid".into()),
+                }
+            }
             "--piece-length" => {
                 let kib: u32 = value()?.parse().map_err(|_| "the piece length is a number of KiB, such as 256")?;
                 options.piece_length = Some(kib.checked_mul(1024).ok_or("the piece length is too large")?);

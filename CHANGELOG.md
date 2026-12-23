@@ -6,6 +6,17 @@ Changes that are not released yet are collected under "Unreleased".
 
 ## Unreleased
 
+## 0.3.0
+
+### Added
+
+- `athelion create --format <v1 | v2 | hybrid>` writes torrent files in
+  BitTorrent v2 alone, or in both versions at once, besides the first
+  version, which stays the default. A torrent with both has padding
+  between its files, so that each begins with a piece; older and newer
+  clients read it, each as a swarm of its own. In the library:
+  `create::Options::format`.
+
 ## 0.2.0
 
 ### Added

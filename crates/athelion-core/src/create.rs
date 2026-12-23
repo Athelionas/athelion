@@ -1,19 +1,24 @@
-//! Making a torrent file from data on disk (BEP 3).
+//! Making a torrent file from data on disk (BEP 3, BEP 52).
 //!
 //! A single file becomes a single-file torrent, a directory a torrent of
 //! every regular file below it. The result is the bencoded content of a
 //! `.torrent` file, which [`crate::metainfo::Metainfo::from_bytes`] reads
-//! back. Only the first version of the format is written; BitTorrent v2
-//! and torrents with both kinds of hashes are read by this crate but not
-//! made by it.
+//! back. The first version of the format is written unless
+//! [`Options::format`] asks for BitTorrent v2 or for both at once.
 
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use sha1::{Digest, Sha1};
+use sha2::Sha256;
 
 use crate::bencode::Item;
+use crate::metainfo::{empty_branch, merkle_root};
+
+/// The block whose hashes are the leaves of a v2 file's tree.
+const BLOCK: usize = 16 * 1024;
 
 /// The smallest piece length chosen or accepted, 16 KiB: one block.
 pub const MIN_PIECE_LENGTH: u32 = 16 * 1024;
@@ -24,9 +29,26 @@ const TARGET_PIECES: u64 = 1500;
 /// The most files a torrent is made of, as many as this crate reads.
 const MAX_FILES: usize = 100_000;
 
+/// Which version of the format a torrent is written in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Format {
+    /// The first version (BEP 3), which every client reads.
+    #[default]
+    V1,
+    /// BitTorrent v2 alone (BEP 52): a tree of SHA-256 hashes for each
+    /// file. Clients that know only the first version cannot open it.
+    V2,
+    /// Both at once: one file that older and newer clients read, each as
+    /// its own swarm. Between the files there is padding, so that each
+    /// begins with a piece.
+    Hybrid,
+}
+
 /// What goes into a torrent beside the data itself.
 #[derive(Debug, Clone, Default)]
 pub struct Options {
+    /// The version of the format written.
+    pub format: Format,
     /// The name in the torrent, a single path component; the name of the
     /// file or directory if not given.
     pub name: Option<String>,
@@ -138,44 +160,119 @@ pub fn create(path: &Path, options: &Options, mut progress: impl FnMut(u64, u64)
         return Err(Error::PieceLength);
     }
 
-    // The files are hashed as one run of bytes, cut into pieces.
-    let mut pieces = Vec::with_capacity((total.div_ceil(u64::from(piece_length)) * 20) as usize);
+    let (older, newer) = (options.format != Format::V2, options.format != Format::V1);
+    let per_piece = (piece_length / BLOCK as u32) as usize;
+
+    // For the first version the files are hashed as one run of bytes, cut
+    // into pieces; for the second each file by itself, in blocks whose
+    // hashes make a tree. With both, zeros fill the run up to the next
+    // piece after each file but the last, so that the pieces are the same
+    // in both.
+    let mut pieces = Vec::with_capacity(if older { (total.div_ceil(u64::from(piece_length)) * 20) as usize } else { 0 });
     let mut hasher = Sha1::new();
     let (mut in_piece, mut done) = (0usize, 0u64);
     let mut buffer = vec![0u8; 1 << 20];
-    for (at, _, length) in &files {
+    // Of each file: the root of its tree, and the hashes of its pieces if
+    // it has more than one.
+    let mut trees: Vec<([u8; 32], Vec<[u8; 32]>)> = Vec::new();
+    let mut padding: Vec<u64> = Vec::new();
+    for (number, (at, _, length)) in files.iter().enumerate() {
         let mut file = File::open(at).map_err(io(at))?;
         let mut left = *length;
+        let mut blocks: Vec<[u8; 32]> = Vec::new();
+        let (mut block, mut in_block) = (Sha256::new(), 0usize);
         while left > 0 {
-            let want = buffer.len().min(left as usize).min(piece_length as usize - in_piece);
+            let mut want = buffer.len().min(left as usize).min(piece_length as usize - in_piece);
+            if newer {
+                want = want.min(BLOCK - in_block);
+            }
             let got = file.read(&mut buffer[..want]).map_err(io(at))?;
             if got == 0 {
                 return Err(Error::Changed(at.clone()));
             }
-            hasher.update(&buffer[..got]);
+            if older {
+                hasher.update(&buffer[..got]);
+            }
+            if newer {
+                block.update(&buffer[..got]);
+                in_block += got;
+                if in_block == BLOCK {
+                    blocks.push(block.finalize_reset().into());
+                    in_block = 0;
+                }
+            }
             in_piece += got;
             left -= got as u64;
             done += got as u64;
             if in_piece == piece_length as usize {
-                pieces.extend_from_slice(&hasher.finalize_reset());
+                if older {
+                    pieces.extend_from_slice(&hasher.finalize_reset());
+                }
                 in_piece = 0;
             }
             progress(done, total);
         }
+        if newer {
+            if in_block > 0 {
+                blocks.push(block.finalize().into());
+            }
+            trees.push(if *length <= u64::from(piece_length) {
+                let width = blocks.len().next_power_of_two();
+                (merkle_root(blocks, width, [0; 32]), Vec::new())
+            } else {
+                let layer: Vec<[u8; 32]> = blocks.chunks(per_piece).map(|piece| merkle_root(piece.to_vec(), per_piece, [0; 32])).collect();
+                let width = layer.len().next_power_of_two();
+                (merkle_root(layer.clone(), width, empty_branch(per_piece.trailing_zeros())), layer)
+            });
+            // Each file begins with a piece.
+            let short = if in_piece > 0 { piece_length as usize - in_piece } else { 0 };
+            if older && number + 1 < files.len() && short > 0 {
+                hasher.update(vec![0u8; short]);
+                pieces.extend_from_slice(&hasher.finalize_reset());
+                padding.push(short as u64);
+            } else {
+                padding.push(0);
+            }
+            if number + 1 < files.len() {
+                in_piece = 0;
+            }
+        }
     }
-    if in_piece > 0 {
+    if older && in_piece > 0 {
         pieces.extend_from_slice(&hasher.finalize());
     }
 
-    let mut info = vec![("name", Item::bytes(&name)), ("piece length", Item::Int(i64::from(piece_length))), ("pieces", Item::Bytes(pieces))];
-    if single {
-        info.push(("length", Item::Int(total as i64)));
-    } else {
-        let list = files.iter().map(|(_, inside, length)| {
-            let path = Item::List(inside.iter().map(Item::bytes).collect());
-            Item::dict([("length", Item::Int(*length as i64)), ("path", path)])
-        });
-        info.push(("files", Item::List(list.collect())));
+    let mut info = vec![("name", Item::bytes(&name)), ("piece length", Item::Int(i64::from(piece_length)))];
+    if older {
+        info.push(("pieces", Item::Bytes(pieces)));
+        if single {
+            info.push(("length", Item::Int(total as i64)));
+        } else {
+            let mut list = Vec::new();
+            for (number, (_, inside, length)) in files.iter().enumerate() {
+                let path = Item::List(inside.iter().map(Item::bytes).collect());
+                list.push(Item::dict([("length", Item::Int(*length as i64)), ("path", path)]));
+                if let Some(pad) = padding.get(number).copied().filter(|pad| *pad > 0) {
+                    let path = Item::List(vec![Item::bytes(".pad"), Item::bytes(pad.to_string())]);
+                    list.push(Item::dict([("attr", Item::bytes("p")), ("length", Item::Int(pad as i64)), ("path", path)]));
+                }
+            }
+            info.push(("files", Item::List(list)));
+        }
+    }
+    let mut layers: BTreeMap<Vec<u8>, Item> = BTreeMap::new();
+    if newer {
+        let mut tree: BTreeMap<Vec<u8>, Item> = BTreeMap::new();
+        for ((_, inside, length), (root, layer)) in files.iter().zip(&trees) {
+            let leaf = Item::dict([("length", Item::Int(*length as i64)), ("pieces root", Item::bytes(root))]);
+            let own = [name.clone()];
+            plant(&mut tree, if single { &own } else { inside }, Item::dict([("", leaf)]));
+            if !layer.is_empty() {
+                layers.insert(root.to_vec(), Item::Bytes(layer.concat()));
+            }
+        }
+        info.push(("file tree", Item::Dict(tree)));
+        info.push(("meta version", Item::Int(2)));
     }
     if options.private {
         info.push(("private", Item::Int(1)));
@@ -185,6 +282,9 @@ pub fn create(path: &Path, options: &Options, mut progress: impl FnMut(u64, u64)
     }
 
     let mut top = vec![("info", Item::dict(info))];
+    if newer {
+        top.push(("piece layers", Item::Dict(layers)));
+    }
     let tiers: Vec<&Vec<String>> = options.trackers.iter().filter(|tier| !tier.is_empty()).collect();
     if let Some(first) = tiers.first() {
         top.push(("announce", Item::bytes(&first[0])));
@@ -199,6 +299,22 @@ pub fn create(path: &Path, options: &Options, mut progress: impl FnMut(u64, u64)
     }
     top.push(("created by", Item::bytes(concat!("Athelion ", env!("CARGO_PKG_VERSION")))));
     Ok(Item::dict(top).encode())
+}
+
+/// Puts `leaf` at `path` in the tree of files of a v2 torrent, making the
+/// directories on the way.
+fn plant(tree: &mut BTreeMap<Vec<u8>, Item>, path: &[String], leaf: Item) {
+    match path {
+        [] => {}
+        [name] => {
+            tree.insert(name.as_bytes().to_vec(), leaf);
+        }
+        [directory, rest @ ..] => {
+            if let Item::Dict(below) = tree.entry(directory.as_bytes().to_vec()).or_insert_with(|| Item::Dict(BTreeMap::new())) {
+                plant(below, rest, leaf);
+            }
+        }
+    }
 }
 
 /// Gathers the regular files below `dir` that have content, with their
@@ -300,6 +416,59 @@ mod tests {
         let other = Metainfo::from_bytes(&create(&root, &renamed, |_, _| {}).unwrap()).unwrap();
         assert_eq!(other.name, "other");
         assert_ne!(other.info_hash, meta.info_hash);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn writes_the_second_version_and_both_at_once() {
+        let dir = scratch("newer");
+        let root = dir.join("set");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        let contents: [(&str, Vec<u8>); 3] =
+            [("a", (0..70_000u32).map(|i| (i % 251) as u8).collect()), ("b", vec![7u8; 100]), ("sub/c", (0..32_768u32).map(|i| (i % 13) as u8).collect())];
+        for (path, data) in &contents {
+            std::fs::write(root.join(path), data).unwrap();
+        }
+        let piece = 32 * 1024;
+        let options = |format| Options { format, piece_length: Some(piece), ..Options::default() };
+
+        // The second version alone: each file begins with a piece, and
+        // every piece of every file is the one its tree says.
+        let newer = Metainfo::from_bytes(&create(&root, &options(Format::V2), |_, _| {}).unwrap()).unwrap();
+        let is_newer = |meta: &Metainfo| matches!(meta.pieces, crate::metainfo::Pieces::V2 { .. });
+        assert!(is_newer(&newer) && newer.twin.is_none());
+        let check = |meta: &Metainfo| {
+            let mut index = 0;
+            for (path, data) in &contents {
+                assert!(meta.files.iter().any(|file| file.path.to_str() == Some(&format!("set/{path}"))), "{path}");
+                for part in data.chunks(piece as usize) {
+                    let mut whole = part.to_vec();
+                    // What the first version hashes of a piece includes the padding.
+                    if !is_newer(meta) && index + 1 < meta.pieces.len() as u32 {
+                        whole.resize(piece as usize, 0);
+                    }
+                    assert!(meta.piece_matches(index, &whole), "{path} piece {index}");
+                    index += 1;
+                }
+            }
+            assert_eq!(index as usize, meta.pieces.len());
+        };
+        check(&newer);
+
+        // Both at once: the same pieces read either way, and each reading
+        // knows the other.
+        let both = create(&root, &options(Format::Hybrid), |_, _| {}).unwrap();
+        let (as_older, as_newer) = (Metainfo::from_bytes(&both).unwrap(), Metainfo::from_bytes_v2(&both).unwrap());
+        assert!(!is_newer(&as_older) && as_older.twin.is_some(), "the older reading knows the newer");
+        assert_eq!(as_newer.info_hash, as_older.twin.as_ref().unwrap().info_hash);
+        assert!(is_newer(&as_newer));
+        check(&as_older);
+        check(&as_newer);
+
+        // One file: no padding, and the name is the file's.
+        let single = create(&root.join("a"), &options(Format::Hybrid), |_, _| {}).unwrap();
+        let single = Metainfo::from_bytes(&single).unwrap();
+        assert_eq!((single.name.as_str(), single.files.len(), single.twin.is_some()), ("a", 1, true));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
