@@ -27,7 +27,7 @@ cargo fmt --all                               # rustfmt.toml: max_width 160
 (cd web && pnpm install --frozen-lockfile && pnpm run check && pnpm build)
 cargo build --release -p athelion-daemon --features webui   # after every `pnpm build`
 ATHELION_DAEMON=$PWD/target/release/athelion-daemon pnpm --dir web test   # needs Chromium
-podman run --rm -v "$PWD":/work:O docker.io/library/archlinux:base-devel /work/tools/ci.sh   # what CI checks
+podman run --rm --cap-add NET_ADMIN -v "$PWD":/work:O docker.io/library/archlinux:base-devel /work/tools/ci.sh   # what CI checks
 (cd packaging/arch && makepkg -d -f)          # the package, from the last commit (commit first)
 ```
 

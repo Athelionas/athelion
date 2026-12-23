@@ -64,7 +64,7 @@ On the commit that will be tagged, with a clean working tree; stop at the
 first failure:
 
 ```sh
-podman run --rm -v "$PWD":/work:O docker.io/library/archlinux:base-devel /work/tools/ci.sh
+podman run --rm --cap-add NET_ADMIN -v "$PWD":/work:O docker.io/library/archlinux:base-devel /work/tools/ci.sh
 (cd packaging/arch && makepkg -d -f)                # the package, from the commit
 git grep -n -I -i -e LIMITATIONS -- . ':!.gitignore' ':!CLAUDE.md' ':!.claude'   # must find nothing
 ```

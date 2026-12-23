@@ -2,9 +2,11 @@
 # The checks of a commit, in a fresh Arch Linux container, as root: what
 # .github/workflows/ci.yml runs, and what tests it locally.
 #
-#     podman run --rm -v "$PWD":/work:O docker.io/library/archlinux:base-devel /work/tools/ci.sh
+#     podman run --rm --cap-add NET_ADMIN -v "$PWD":/work:O docker.io/library/archlinux:base-devel /work/tools/ci.sh
 #
-# (`:O` keeps the container's build out of the checkout.) It installs the
+# (`:O` keeps the container's build out of the checkout; the capability
+# lets it make two network interfaces of its own, inside the container,
+# for the test of local discovery on named interfaces.) It installs the
 # build tools from the distribution and the pinned Rust toolchain with
 # rustup, then builds the web UI and checks its types, checks the
 # formatting, runs clippy, builds the documentation of the library and the
@@ -12,10 +14,10 @@
 # those of the web UI, its screens in a headless Chromium against the
 # daemon just built. No test may be skipped.
 set -euo pipefail
-[[ $# -eq 0 ]] || { sed -n '2,13s/^# \{0,1\}//p' "$0" >&2; exit 2; }
+[[ $# -eq 0 ]] || { sed -n '2,15s/^# \{0,1\}//p' "$0" >&2; exit 2; }
 cd "$(dirname "$(dirname "$(realpath "$0")")")"
 
-pacman -Syu --noconfirm --needed base-devel git rustup nodejs pnpm chromium
+pacman -Syu --noconfirm --needed base-devel git rustup nodejs pnpm chromium iproute2
 rustup toolchain install        # the one of rust-toolchain.toml
 
 step() { printf '\n>> %s\n' "$*"; }
@@ -30,6 +32,22 @@ step "documentation of the library"
 RUSTDOCFLAGS="-D warnings" cargo doc --locked -p athelion-core --no-deps
 step "release build"
 cargo build --locked --release -p athelion-cli -p athelion-daemon --features athelion-daemon/webui
+step "two network interfaces for the tests"
+# Interfaces that lead nowhere, with documentation addresses: of the kind
+# the host's kernel has at hand.
+if ip link add athtest0 type dummy 2>/dev/null; then
+    ip link add athtest1 type dummy
+else
+    ip link add athtest0 type veth peer name athpeer0
+    ip link add athtest1 type veth peer name athpeer1
+    ip link set athpeer0 up
+    ip link set athpeer1 up
+fi
+ip addr add 192.0.2.1/24 dev athtest0
+ip addr add 198.51.100.1/24 dev athtest1
+ip link set athtest0 up multicast on
+ip link set athtest1 up multicast on
+export ATHELION_TEST_INTERFACES="athtest0 athtest1"
 step "tests"
 cargo test --locked --workspace --features athelion-daemon/webui
 step "tests of the web UI"

@@ -28,7 +28,11 @@ jobs:
   checks:
     name: Build, lints and tests
     runs-on: ubuntu-24.04
-    container: docker.io/library/archlinux:base-devel
+    container:
+      image: docker.io/library/archlinux:base-devel
+      # To make two network interfaces of its own, inside the container,
+      # for the test of local discovery on named interfaces.
+      options: --cap-add NET_ADMIN
     timeout-minutes: 45
     permissions:
       contents: read

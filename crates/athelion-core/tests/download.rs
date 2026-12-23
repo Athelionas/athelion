@@ -2035,6 +2035,65 @@ async fn asks_for_a_rendezvous_with_a_peer_it_cannot_reach() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Two peers hear of each other at about the same time, and each tries
+/// the other at once. The word to connect, which the other's request
+/// brought about, finds our own attempt still under way: the way is
+/// opened all the same, and when that attempt has failed the connection
+/// is tried again from this side.
+#[tokio::test(flavor = "multi_thread")]
+async fn returns_a_rendezvous_that_came_while_it_was_trying() {
+    let data = payload();
+    let meta = Metainfo::from_bytes(&build_torrent(&data, None)).unwrap();
+    let dir = temp_dir("returns_a_rendezvous");
+    let session = local_session().await;
+    let torrent = start(&session, &meta, &dir, Vec::new());
+    let mut watching = torrent.progress();
+    watching.wait_for(|p| p.state == State::Downloading).await.unwrap();
+    let addr: SocketAddr = ([127, 0, 0, 1], session.port()).into();
+
+    // The other peer: nothing listens on its TCP port, and what arrives
+    // on its UDP port gets no answer, as behind a router that lets
+    // nothing in.
+    let hidden = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let hidden_port = hidden.local_addr().unwrap().port();
+    let packet = async || {
+        let mut packet = [0u8; 64];
+        let (n, _) = tokio::time::timeout(Duration::from_secs(25), hidden.recv_from(&mut packet)).await.expect("no packet").unwrap();
+        assert_eq!(n, 20);
+        (packet[0], [packet[2], packet[3]])
+    };
+
+    let mut relay = dial_with_extensions(addr, meta.info_hash, *b"-XX0000-relay0000000", "d1:md12:ut_holepunchi7ee1:pi40001ee".into()).await;
+    watching.wait_for(|p| p.peers == 1).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut named = b"d5:added6:".to_vec();
+    named.extend([127, 0, 0, 1]);
+    named.extend(hidden_port.to_be_bytes());
+    named.extend(b"7:added.f1:\x08e");
+    wire::write_message(&mut relay, &Message::Extended { id: 2, payload: named }).await.unwrap();
+
+    // Our own attempt has begun: a connection request.
+    let (kind, direct) = packet().await;
+    assert_eq!(kind, 0x41);
+    // The other peer asked for us meanwhile, and the relay says so.
+    wire::write_message(&mut relay, &Message::Extended { id: 3, payload: holepunch(1, hidden_port, 0) }).await.unwrap();
+    let told = std::time::Instant::now();
+    let (mut opened, mut returned) = (0, None);
+    while returned.is_none() {
+        match packet().await {
+            (0x21, _) => opened += 1,
+            (0x41, id) if id != direct => returned = Some(told.elapsed()),
+            (0x41, _) => {} // our first request again
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(opened, 3, "the way was opened while our own attempt was under way");
+    assert!(returned.unwrap() >= Duration::from_secs(7), "after {returned:?}");
+
+    drop(torrent);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 const V2_PIECE: usize = 64 * 1024;
 const V2_BLOCK: usize = 16 * 1024;
 

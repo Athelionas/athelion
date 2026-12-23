@@ -1897,12 +1897,17 @@ impl Actor {
                 }
             }
             Holepunch::Connect(target) => {
-                if !self.shared.session.may_connect(&target) || self.live.contains(&target) {
+                if !self.shared.session.may_connect(&target) || self.connected_to(&target) {
                     return;
                 }
-                match self.awaiting.remove(&target) {
+                let trying = self.live.contains(&target);
+                match self.awaiting.get(&target).copied() {
                     // We asked for it, so the connection is ours to open.
                     Some(since) => {
+                        if trying {
+                            return;
+                        }
+                        self.awaiting.remove(&target);
                         if since.elapsed() >= RENDEZVOUS_PATIENCE || self.complete() || self.live.len() >= MAX_PEERS {
                             return;
                         }
@@ -1913,7 +1918,10 @@ impl Actor {
                     }
                     // The other peer asked and will connect: what it sends
                     // is let through the router by sending to it first.
-                    // Should its connection not come, ours is tried.
+                    // Should its connection not come, ours is tried: also
+                    // where an attempt of our own, made when we heard of
+                    // the peer, is still under way and will fail, as it
+                    // began before the peer's router knew our address.
                     None => {
                         if let Some(utp) = &self.shared.session.utp {
                             utp.open_path(target);
@@ -2037,16 +2045,29 @@ impl Actor {
         }
     }
 
+    /// Whether a peer that accepts connections at `target` is connected,
+    /// whichever side opened the connection.
+    fn connected_to(&self, target: &SocketAddr) -> bool {
+        self.peers.iter().any(|(addr, peer)| addr == target || peer.listen == Some(*target))
+    }
+
     /// Connects to the peers that asked for a rendezvous with us and did
     /// not get through in their time. Their router lets through what
     /// comes from our address since they sent to it; where ours gave what
     /// we sent another port than the one they tried, theirs may still take
     /// our request when it did not take us for the one they had tried.
     fn return_rendezvous(&mut self) {
-        let due: Vec<SocketAddr> = self.returning.iter().filter(|(_, since)| since.elapsed() >= RENDEZVOUS_RETURN).map(|(addr, _)| *addr).collect();
-        for target in due {
+        let due: Vec<(SocketAddr, Instant)> =
+            self.returning.iter().filter(|(_, since)| since.elapsed() >= RENDEZVOUS_RETURN).map(|(addr, since)| (*addr, *since)).collect();
+        for (target, since) in due {
+            // An attempt of our own that is still under way is waited for,
+            // for as long as the peer waits for us.
+            let connected = self.connected_to(&target);
+            if !connected && self.live.contains(&target) && since.elapsed() < RENDEZVOUS_PATIENCE {
+                continue;
+            }
             self.returning.remove(&target);
-            if self.live.contains(&target) || self.live.len() >= MAX_PEERS || !self.shared.session.may_connect(&target) {
+            if connected || self.live.contains(&target) || self.live.len() >= MAX_PEERS || !self.shared.session.may_connect(&target) {
                 continue;
             }
             let Some(slot) = self.shared.session.slot() else { continue };

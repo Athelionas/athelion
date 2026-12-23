@@ -6,6 +6,26 @@ Changes that are not released yet are collected under "Unreleased".
 
 ## Unreleased
 
+## 0.5.2
+
+### Fixed
+
+- Hole punching: a peer that was told to connect while an attempt of its
+  own at the same peer was still under way ignored the word. It now
+  opens the way at once and connects back when its attempt has failed.
+  Seen between two routers that translate addresses, where release 0.4.0
+  never connected the two peers.
+- Local discovery on named interfaces uses sockets bound to each of
+  them, so that what is said on another interface is not heard over
+  IPv6 either.
+
+### Changed
+
+- The checks of a commit make two network interfaces in their container
+  and run the test of local discovery on named interfaces, which did
+  nothing there before. `tools/ci.sh` therefore needs
+  `--cap-add NET_ADMIN` when run with podman.
+
 ## 0.5.1
 
 ### Fixed

@@ -280,6 +280,44 @@ test('a label is given limits in the settings, and its colour shows in the list'
   await page.until('the label gone', `!document.querySelector('li.row .chip')`);
 });
 
+test('the settings take the time after which a download without data gives up its place', options, async () => {
+  await page.key('k', 75, 2);
+  await page.until('the palette', `document.querySelector('dialog[open] input')`);
+  await page.type('open the settings');
+  await page.until('its match', `[...document.querySelectorAll('dialog[open] li')].some((item) => item.innerText.includes('Open the settings'))`);
+  await page.key('Enter', 13);
+  const field = `[...document.querySelectorAll('dialog[open] label')].find((label) => label.innerText.includes('Give up a place after'))?.querySelector('input')`;
+  await page.until('the field, once the settings are read', `(${field}) && !(${field}).disabled`);
+  assert.equal(await page.run(`(${field}).value`), '', 'never, until it is set');
+  // What is no whole number does not pass the field, and nothing is sent.
+  await page.run(`(${field}).focus()`);
+  await page.type('1.5');
+  assert.equal(await page.run(`(${field}).validity.valid`), false);
+  await page.run(`(${field}).closest('form').querySelector('.btn.primary').click()`);
+  await wait(300);
+  assert.equal(await page.run<number>(`fetch('/api/v1/settings').then((answer) => answer.json()).then((settings) => settings.queue_stalled_minutes)`), 0);
+  await page.run(`(${field}).select()`);
+  await page.type('15');
+  await page.run(`(${field}).closest('form').querySelector('.btn.primary').click()`);
+  let stored = 0;
+  for (let tries = 0; tries < 100 && stored !== 15; tries += 1) {
+    stored = await page.run<number>(`fetch('/api/v1/settings').then((answer) => answer.json()).then((settings) => settings.queue_stalled_minutes)`);
+    if (stored !== 15) await wait(50);
+  }
+  assert.equal(stored, 15);
+  // Emptied, it is never again.
+  await page.run(`(${field}).select()`);
+  await page.key('Backspace', 8);
+  await page.run(`(${field}).closest('form').querySelector('.btn.primary').click()`);
+  for (let tries = 0; tries < 100 && stored !== 0; tries += 1) {
+    stored = await page.run<number>(`fetch('/api/v1/settings').then((answer) => answer.json()).then((settings) => settings.queue_stalled_minutes)`);
+    if (stored !== 0) await wait(50);
+  }
+  assert.equal(stored, 0);
+  await page.key('Escape', 27);
+  await page.until('the dialog closed', `!document.querySelector('dialog[open]')`);
+});
+
 test('a torrent is given tags in its details, and they filter the list', options, async () => {
   await page.run(`document.querySelector('li.row .open').click()`);
   await page.until('the details', `[...document.querySelectorAll('aside button')].some((button) => button.innerText.trim() === 'Add tags')`);
