@@ -47,6 +47,8 @@ const MAX_RANGES: usize = 4096;
 pub struct Session {
     inner: Arc<Inner>,
     tasks: Vec<JoinHandle<()>>,
+    /// The task that keeps the port mapped, until the mapping is ended.
+    mapping: std::sync::Mutex<Option<JoinHandle<()>>>,
 }
 
 /// Peer connections allowed by default, for all torrents together.
@@ -547,9 +549,7 @@ impl Session {
             false => None,
         };
         let mapped_port = Arc::new(AtomicU16::new(0));
-        if let Some(mapping) = settings.port_mapping {
-            tasks.push(tokio::spawn(natpmp::keep_mapped(port, mapping.gateway, mapped_port.clone())));
-        }
+        let mapping = settings.port_mapping.map(|mapping| tokio::spawn(natpmp::keep_mapped(port, mapping.gateway, mapped_port.clone())));
         let mut peer_id = *b"-AT0000-000000000000";
         peer_id[3..7].copy_from_slice(&version_digits());
         for byte in &mut peer_id[if settings.anonymous { 0 } else { 8 }..] {
@@ -596,7 +596,7 @@ impl Session {
         if let Some(incoming) = utp_incoming {
             tasks.push(tokio::spawn(accept_utp(incoming, inner.clone())));
         }
-        Ok(Session { inner, tasks })
+        Ok(Session { inner, tasks, mapping: std::sync::Mutex::new(mapping) })
     }
 
     /// The TCP port the session listens on; the one picked, if it was bound to port 0.
@@ -608,6 +608,21 @@ impl Session {
     /// asked for and made.
     pub fn mapped_port(&self) -> Option<u16> {
         Some(self.inner.mapped_port.load(Ordering::Relaxed)).filter(|port| *port != 0)
+    }
+
+    /// Gives the port mapping up and returns once the router has been
+    /// told. A session that is dropped does the same, but only when the
+    /// runtime gets to it: a program about to end, or to replace itself,
+    /// calls this first, or the port stays open at the router until the
+    /// mapping lapses.
+    pub async fn end_port_mapping(&self) {
+        let task = self.mapping.lock().expect("mapping lock").take();
+        if let Some(task) = task {
+            task.abort();
+            // (Over once the task is gone, and with it the mapping it held.)
+            let _ = task.await;
+            self.inner.mapped_port.store(0, Ordering::Relaxed);
+        }
     }
 
     /// When a peer at a public address last opened a TCP connection to
@@ -817,6 +832,9 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         self.tasks.iter().for_each(JoinHandle::abort);
+        if let Some(task) = self.mapping.lock().expect("mapping lock").as_ref() {
+            task.abort();
+        }
         if let Some(utp) = &self.inner.utp {
             utp.close();
         }

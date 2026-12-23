@@ -115,6 +115,10 @@ local_discovery = false
 # the port to the Internet for as long as the daemon runs; the mapping is
 # withdrawn when it stops, or lapses within an hour if it is killed.
 port_mapping = false
+# The router to ask, where it is not the one the default route goes
+# through (a host with several networks): its address and NAT-PMP port.
+# UPnP is then not tried.
+#port_mapping_gateway = "192.0.2.1:5351"
 
 [trackers]
 # Refuse trackers and peers on loopback, private and link-local addresses,

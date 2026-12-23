@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { test as base, expect, type Page } from '@playwright/test';
+import { test as base, expect, type Browser, type Page } from '@playwright/test';
 
 export const PASSWORD = 'screen-test-password-1';
 /** A single-file torrent named `hello` whose piece hash matches no data: it stays downloading. */
@@ -62,7 +62,7 @@ export class Daemon {
       writeFileSync(
         config,
         `state_dir = "${this.dir}/state"\ndownload_dir = "${this.downloads}"\nallowed_dirs = ["${this.elsewhere}"]\n\n` +
-          `[api]\nlisten = "127.0.0.1:${apiPort}"\n\n[peers]\nlisten = "${options.peerHost ?? '127.0.0.1'}:${peerPort}"\n\n[dht]\n${options.dht ? `enabled = true\nbootstrap = ${JSON.stringify(options.dht)}` : 'enabled = false'}\n` +
+          `[api]\nlisten = "127.0.0.1:${apiPort}"\n\n[peers]\nlisten = "${options.peerHost ?? '127.0.0.1'}:${peerPort}"${options.localDiscovery ? '\nlocal_discovery = true' : ''}${options.portMapping ? `\nport_mapping = true\nport_mapping_gateway = "${options.portMapping}"` : ''}\n\n[dht]\n${options.dht ? `enabled = true\nbootstrap = ${JSON.stringify(options.dht)}` : 'enabled = false'}\n` +
           (options.privateAddresses ? '\n[trackers]\nallow_private_addresses = true\n' : ''),
       );
       if (attempt === 0) {
@@ -190,6 +190,23 @@ export interface DaemonOptions {
   dht?: string[];
   /** The loopback address the peer port listens on: the DHT keeps one node of an address. */
   peerHost?: string;
+  /** Peers are looked for by multicast, on the network of the default route. */
+  localDiscovery?: boolean;
+  /** A port mapping is asked for, by NAT-PMP, of the router at this address and port. */
+  portMapping?: string;
+}
+
+/** A page of a daemon other than the worker's, signed in, with its errors gathered. */
+export async function pageOf(browser: Browser, daemon: Daemon): Promise<{ page: Page; problems: string[] }> {
+  const context = await browser.newContext({ baseURL: daemon.origin });
+  const [name, value] = daemon.cookie.split('=');
+  await context.addCookies([{ name, value, url: daemon.origin }]);
+  const page = await context.newPage();
+  const problems: string[] = [];
+  page.on('pageerror', (error) => problems.push(String(error)));
+  await page.goto('/');
+  await expect(page.locator('.shell')).toBeVisible();
+  return { page, problems };
 }
 
 export type Theme = 'dark' | 'light';

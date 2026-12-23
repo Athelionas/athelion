@@ -198,7 +198,11 @@ async fn run(config_path: &Path) -> Result<(), AnyError> {
     settings.anonymous = config.peers.anonymous;
     settings.local_discovery = config.peers.local_discovery;
     settings.local_discovery_interfaces = config.peers.local_discovery_interfaces.clone();
-    settings.port_mapping = config.peers.port_mapping.then(athelion_core::session::PortMapping::default);
+    settings.port_mapping = config.peers.port_mapping.then(|| {
+        let mut mapping = athelion_core::session::PortMapping::default();
+        mapping.gateway = config.peers.port_mapping_gateway;
+        mapping
+    });
     settings.banned = db.banned()?;
     // A range that no longer parses is left out, not fatal.
     settings.banned_ranges = db.banned_ranges()?.iter().filter_map(|range| range.parse().ok()).collect();

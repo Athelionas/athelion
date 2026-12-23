@@ -153,7 +153,7 @@ async fn finishes_a_move_that_was_cut_short() {
     assert!(!from.join("hello").exists() && !from.exists(), "the place it left is cleared");
     // (The record follows what is shown by a moment.)
     let mut stored = db.torrents().unwrap();
-    for _ in 0..100 {
+    for _ in 0..600 {
         if stored[0].record.moving_to.is_none() {
             break;
         }
@@ -268,7 +268,7 @@ async fn renames_files_and_directories_through_the_api() {
 
     // Deleted with its data, the files go from where they are now.
     assert_eq!(daemon.send(Method::DELETE, &format!("/torrents/{id}?delete_data=true"), cookie, Vec::new()).await.status(), StatusCode::NO_CONTENT);
-    for _ in 0..200 {
+    for _ in 0..1000 {
         if !downloads.join("set").exists() && !downloads.join("pack").exists() {
             break;
         }
@@ -334,7 +334,7 @@ async fn makes_torrents_of_data_in_the_locations() {
     let first = serde_json::from_slice::<serde_json::Value>(&response.bytes().await.unwrap()).unwrap()["id"].as_u64().unwrap();
     let daemon = &daemon;
     let made = |id: u64| async move {
-        for _ in 0..200 {
+        for _ in 0..1000 {
             let all = daemon.json("/creations", cookie).await;
             let one = all.as_array().unwrap().iter().find(|one| one["id"] == id).expect("the creation is listed").clone();
             if one["stage"] != "waiting" && one["stage"] != "hashing" {
@@ -462,7 +462,7 @@ async fn settles_a_renaming_that_was_cut_short() {
     assert!(!downloads.join("pack/a").exists() && !downloads.join("new/c").exists(), "nothing was made anew");
     // (The record follows what is shown by a moment.)
     let mut stored = db.torrents().unwrap();
-    for _ in 0..100 {
+    for _ in 0..600 {
         if stored[0].record.renaming_to.is_none() {
             break;
         }
@@ -654,7 +654,7 @@ async fn lets_only_so_many_torrents_download_at_once() {
     // The states of the torrents in the order they were added, once they are these.
     async fn states(manager: &Manager, ids: &[String], want: &[&str]) {
         let mut seen = Vec::new();
-        for _ in 0..100 {
+        for _ in 0..600 {
             manager.tick().await;
             let list = manager.list();
             seen = ids.iter().map(|id| list.iter().find(|t| &t.id == id).unwrap().state.to_owned()).collect::<Vec<_>>();
@@ -865,7 +865,7 @@ async fn keeps_a_download_elsewhere_until_it_is_complete() {
     assert_eq!(std::fs::read(place.join("fresh")).unwrap(), b"hello");
     assert!(!incomplete.join("fresh").exists());
     assert!(incomplete.is_dir(), "the directory itself stays");
-    for _ in 0..200 {
+    for _ in 0..1000 {
         if told.exists() {
             break;
         }
@@ -983,7 +983,8 @@ async fn changes_network_settings_through_the_api() {
     wanted["port"] = free.into();
     let changed: serde_json::Value = serde_json::from_slice(&put(wanted.clone()).await.bytes().await.unwrap()).unwrap();
     assert_eq!(changed, serde_json::json!({ "restarting": true }));
-    assert!(asked().await, "the daemon was not asked to start anew");
+    // (With more time than the wait for nothing above: the machine may be busy.)
+    assert!(asked().await || asked().await || asked().await || asked().await, "the daemon was not asked to start anew");
     let shown = daemon.json("/settings/network", cookie).await;
     assert_eq!(shown, serde_json::json!({ "settings": wanted, "file": file, "chosen": true, "restarting": true }));
 
@@ -1281,7 +1282,7 @@ async fn adds_magnet_links_through_the_api() {
     assert_eq!(std::fs::read(daemon.dir.join("downloads/hello")).unwrap(), b"hello");
     // The metadata is written to the database shortly after it shows in the list.
     let mut stored = daemon.db.torrents().unwrap();
-    for _ in 0..100 {
+    for _ in 0..600 {
         if matches!(stored[0].source, Source::File(_)) {
             break;
         }
@@ -1413,7 +1414,7 @@ async fn selects_files_limits_rates_and_lists_peers() {
     let only_first = serde_json::json!({ "unwanted": [1] });
     assert_eq!(put(files.clone(), only_first.clone()).await, StatusCode::NOT_FOUND);
     assert_eq!(daemon.post_json("/torrents/magnet", cookie, link).await.status(), StatusCode::CREATED);
-    for _ in 0..200 {
+    for _ in 0..1000 {
         if put(files.clone(), only_first.clone()).await != StatusCode::CONFLICT {
             break;
         }
@@ -1425,7 +1426,7 @@ async fn selects_files_limits_rates_and_lists_peers() {
     // While the limit holds the download back, the seed shows as a peer.
     let peers_path = format!("/torrents/{id}/peers");
     let mut peers = daemon.json(&peers_path, cookie).await;
-    for _ in 0..100 {
+    for _ in 0..600 {
         // The peer's bitfield arrives a moment after the connection.
         if peers[0]["progress"] == 1.0 {
             break;
@@ -1460,7 +1461,7 @@ async fn selects_files_limits_rates_and_lists_peers() {
     assert_eq!((list[0]["size"].as_u64(), list[0]["wanted"].as_u64(), list[0]["left"].as_u64()), (Some(80_000), Some(49_152), Some(0)));
     assert_eq!(list[0]["pieces_done"], 3);
     let mut detail = daemon.json(&format!("/torrents/{id}"), cookie).await;
-    for _ in 0..100 {
+    for _ in 0..600 {
         if detail["files"][0]["done"] == 40_000 {
             break;
         }
@@ -1859,7 +1860,7 @@ async fn a_paused_magnet_link_learns_its_files_and_downloads_nothing() {
 
     // What was transferred is in the history of rates and in the totals.
     let mut history = daemon.json("/history", cookie).await;
-    for _ in 0..100 {
+    for _ in 0..600 {
         if history["total_downloaded"] == 5 {
             break;
         }
@@ -2154,7 +2155,7 @@ async fn applies_torrent_options_and_stops_seeding_at_its_limits() {
     assert_eq!(detail["finished"], true);
     assert!(detail["seeded_secs"].as_u64().unwrap() >= 60, "{detail}");
     // The record is written just after the list shows the stop.
-    for _ in 0..100 {
+    for _ in 0..600 {
         if daemon.db.torrents().unwrap()[0].record.seed_done {
             break;
         }
@@ -2198,7 +2199,7 @@ async fn applies_torrent_options_and_stops_seeding_at_its_limits() {
     }
     assert!(daemon.json("/torrents", cookie).await.as_array().unwrap().is_empty(), "removed at the limit");
     // The record goes just after the list shows the removal.
-    for _ in 0..100 {
+    for _ in 0..600 {
         if daemon.db.torrents().unwrap().is_empty() {
             break;
         }

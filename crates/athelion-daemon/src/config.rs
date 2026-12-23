@@ -122,6 +122,10 @@ pub struct Peers {
     /// Ask the router of the local network (NAT-PMP, else UPnP) to pass the port on
     /// from its public address, instead of forwarding it by hand.
     pub port_mapping: bool,
+    /// The router to ask, by NAT-PMP alone, where it is not the one the
+    /// default route goes through: its address and port.
+    #[serde(default)]
+    pub port_mapping_gateway: Option<SocketAddr>,
 }
 
 impl Default for Peers {
@@ -137,6 +141,7 @@ impl Default for Peers {
             max_connections: athelion_core::session::DEFAULT_MAX_CONNECTIONS,
             local_discovery: false,
             port_mapping: false,
+            port_mapping_gateway: None,
         }
     }
 }

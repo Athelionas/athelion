@@ -2726,6 +2726,9 @@ impl Manager {
     /// trackers within a bounded time.
     pub async fn shutdown(&self) {
         self.stopping.store(true, Ordering::Relaxed);
+        // First, and waited for: the daemon may be about to start anew in
+        // this very process, which would leave the port open at the router.
+        self.session.end_port_mapping().await;
         let _guard = self.operations.lock().await;
         self.tick().await;
         self.save_dht_nodes().await;

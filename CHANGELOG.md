@@ -6,6 +6,22 @@ Changes that are not released yet are collected under "Unreleased".
 
 ## Unreleased
 
+## 0.7.3
+
+### Added
+
+- `port_mapping_gateway` in the settings file names the router to ask
+  for the port mapping, by NAT-PMP, where it is not the one the default
+  route goes through.
+
+### Fixed
+
+- A port mapping was not given up when the daemon started anew after a
+  change of the network settings: with port mapping switched off in the
+  web UI, the port stayed open at the router until the mapping lapsed,
+  within an hour. The router is now told before the daemon starts anew
+  or stops.
+
 ## 0.7.2
 
 ### Changed
