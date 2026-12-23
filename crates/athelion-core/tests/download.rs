@@ -2541,7 +2541,10 @@ async fn downloads_the_newer_torrents_this_crate_makes() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, data).unwrap();
     }
-    let make = |format| create(&seed_dir.join("made"), &Making { format, piece_length: Some(32 * 1024), ..Making::default() }, |_, _| {}).unwrap();
+    let make = |format| {
+        create(&seed_dir.join("made"), &Making { format, piece_length: Some(32 * 1024), ..Making::default() }, |_, _| std::ops::ControlFlow::Continue(()))
+            .unwrap()
+    };
     let (older, newer, both) = (make(Format::V1), make(Format::V2), make(Format::Hybrid));
     let readings = [
         Metainfo::from_bytes(&newer).unwrap(),

@@ -9,6 +9,7 @@
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::Read;
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
 use sha1::{Digest, Sha1};
@@ -103,6 +104,9 @@ pub enum Error {
     /// A file changed its size while it was read.
     #[error("{0} changed while it was read")]
     Changed(PathBuf),
+    /// The caller stopped the work before it was done.
+    #[error("stopped before the torrent was made")]
+    Stopped,
 }
 
 /// The piece length chosen for `total` bytes of data when none is asked
@@ -118,12 +122,13 @@ pub fn piece_length_for(total: u64) -> u32 {
 /// Makes a torrent of the file or directory at `path` and returns the
 /// content of the `.torrent` file. `progress` is called with the bytes
 /// hashed so far and the total as the data is read, which takes as long
-/// as reading it all once. Symbolic links are left out, files are taken
+/// as reading it all once; when it answers [`ControlFlow::Break`] the work
+/// is given up with [`Error::Stopped`]. Symbolic links are left out, files are taken
 /// in the order of their paths, and nothing is written anywhere.
 ///
 /// This reads files and blocks; from asynchronous code call it on a
 /// thread that may block.
-pub fn create(path: &Path, options: &Options, mut progress: impl FnMut(u64, u64)) -> Result<Vec<u8>, Error> {
+pub fn create(path: &Path, options: &Options, mut progress: impl FnMut(u64, u64) -> ControlFlow<()>) -> Result<Vec<u8>, Error> {
     let io = |at: &Path| {
         let at = at.to_owned();
         move |error| Error::Io { path: at, error }
@@ -218,7 +223,9 @@ pub fn create(path: &Path, options: &Options, mut progress: impl FnMut(u64, u64)
                 }
                 in_piece = 0;
             }
-            progress(done, total);
+            if progress(done, total).is_break() {
+                return Err(Error::Stopped);
+            }
         }
         if newer {
             if in_block > 0 {
@@ -388,7 +395,18 @@ mod tests {
             ..Options::default()
         };
         let mut seen = Vec::new();
-        let torrent = create(&dir.join("mock.bin"), &options, |done, total| seen.push((done, total))).unwrap();
+        let watch = |done, total| {
+            seen.push((done, total));
+            ControlFlow::Continue(())
+        };
+        let torrent = create(&dir.join("mock.bin"), &options, watch).unwrap();
+        let mut calls = 0;
+        let stop = |_, _| {
+            calls += 1;
+            ControlFlow::Break(())
+        };
+        assert!(matches!(create(&dir.join("mock.bin"), &options, stop), Err(Error::Stopped)));
+        assert_eq!(calls, 1, "nothing is read after the stop");
         let meta = Metainfo::from_bytes(&torrent).unwrap();
         assert_eq!((meta.name.as_str(), meta.total_length, meta.piece_length), ("mock.bin", 100_000, 32 * 1024));
         assert_eq!(meta.pieces.len(), 4);
@@ -421,10 +439,10 @@ mod tests {
         };
         let expected: Vec<(String, u64)> =
             [("pack/a", 20_000), ("pack/b", 0), ("pack/m/none", 0), ("pack/n", 30_000), ("pack/z", 0)].map(|(path, length)| (path.to_owned(), length)).into();
-        let plain = Metainfo::from_bytes(&create(&root, &Options::default(), |_, _| {}).unwrap()).unwrap();
+        let plain = Metainfo::from_bytes(&create(&root, &Options::default(), |_, _| ControlFlow::Continue(())).unwrap()).unwrap();
         assert_eq!((named(&plain), plain.total_length), (expected.clone(), 50_000));
         for format in [Format::V2, Format::Hybrid] {
-            let torrent = create(&root, &Options { format, ..Options::default() }, |_, _| {}).unwrap();
+            let torrent = create(&root, &Options { format, ..Options::default() }, |_, _| ControlFlow::Continue(())).unwrap();
             let meta = Metainfo::from_bytes(&torrent).unwrap();
             assert_eq!(named(&meta), expected, "{format:?}");
             // One file of data is followed by another: only the first is filled up to a piece.
@@ -434,7 +452,7 @@ mod tests {
         // Without any data there is nothing to make a torrent of.
         std::fs::remove_file(root.join("a")).unwrap();
         std::fs::remove_file(root.join("n")).unwrap();
-        assert!(matches!(create(&root, &Options::default(), |_, _| {}), Err(Error::Empty)));
+        assert!(matches!(create(&root, &Options::default(), |_, _| ControlFlow::Continue(())), Err(Error::Empty)));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -447,7 +465,7 @@ mod tests {
         std::fs::write(root.join("a"), vec![1u8; 20_000]).unwrap();
         std::fs::write(root.join("empty"), b"").unwrap();
         std::os::unix::fs::symlink(root.join("a"), root.join("link")).unwrap();
-        let torrent = create(&root, &Options::default(), |_, _| {}).unwrap();
+        let torrent = create(&root, &Options::default(), |_, _| ControlFlow::Continue(())).unwrap();
         let meta = Metainfo::from_bytes(&torrent).unwrap();
         assert_eq!((meta.name.as_str(), meta.total_length, meta.piece_length), ("album", 40_000, MIN_PIECE_LENGTH));
         let paths: Vec<String> = meta.files.iter().map(|file| file.path.to_str().unwrap().to_owned()).collect();
@@ -457,10 +475,10 @@ mod tests {
         whole.extend(vec![2u8; 20_000]);
         assert!(meta.piece_matches(1, &whole[16384..32768]));
         // The same data gives the same torrent, whatever the order on disk.
-        assert_eq!(create(&root, &Options::default(), |_, _| {}).unwrap(), torrent);
+        assert_eq!(create(&root, &Options::default(), |_, _| ControlFlow::Continue(())).unwrap(), torrent);
         // Another name, and a source tag, give another info-hash.
         let renamed = Options { name: Some("other".into()), source: Some("TEST".into()), ..Options::default() };
-        let other = Metainfo::from_bytes(&create(&root, &renamed, |_, _| {}).unwrap()).unwrap();
+        let other = Metainfo::from_bytes(&create(&root, &renamed, |_, _| ControlFlow::Continue(())).unwrap()).unwrap();
         assert_eq!(other.name, "other");
         assert_ne!(other.info_hash, meta.info_hash);
         std::fs::remove_dir_all(&dir).unwrap();
@@ -481,7 +499,7 @@ mod tests {
 
         // The second version alone: each file begins with a piece, and
         // every piece of every file is the one its tree says.
-        let newer = Metainfo::from_bytes(&create(&root, &options(Format::V2), |_, _| {}).unwrap()).unwrap();
+        let newer = Metainfo::from_bytes(&create(&root, &options(Format::V2), |_, _| ControlFlow::Continue(())).unwrap()).unwrap();
         let is_newer = |meta: &Metainfo| matches!(meta.pieces, crate::metainfo::Pieces::V2 { .. });
         assert!(is_newer(&newer) && newer.twin.is_none());
         let check = |meta: &Metainfo| {
@@ -504,7 +522,7 @@ mod tests {
 
         // Both at once: the same pieces read either way, and each reading
         // knows the other.
-        let both = create(&root, &options(Format::Hybrid), |_, _| {}).unwrap();
+        let both = create(&root, &options(Format::Hybrid), |_, _| ControlFlow::Continue(())).unwrap();
         let (as_older, as_newer) = (Metainfo::from_bytes(&both).unwrap(), Metainfo::from_bytes_v2(&both).unwrap());
         assert!(!is_newer(&as_older) && as_older.twin.is_some(), "the older reading knows the newer");
         assert_eq!(as_newer.info_hash, as_older.twin.as_ref().unwrap().info_hash);
@@ -513,7 +531,7 @@ mod tests {
         check(&as_newer);
 
         // One file: no padding, and the name is the file's.
-        let single = create(&root.join("a"), &options(Format::Hybrid), |_, _| {}).unwrap();
+        let single = create(&root.join("a"), &options(Format::Hybrid), |_, _| ControlFlow::Continue(())).unwrap();
         let single = Metainfo::from_bytes(&single).unwrap();
         assert_eq!((single.name.as_str(), single.files.len(), single.twin.is_some()), ("a", 1, true));
         std::fs::remove_dir_all(&dir).unwrap();
@@ -524,15 +542,15 @@ mod tests {
         let dir = scratch("refuses");
         std::fs::write(dir.join("empty"), b"").unwrap();
         std::fs::write(dir.join("some"), b"data").unwrap();
-        assert!(matches!(create(&dir.join("empty"), &Options::default(), |_, _| {}), Err(Error::Empty)));
-        assert!(matches!(create(&dir.join("absent"), &Options::default(), |_, _| {}), Err(Error::Io { .. })));
+        assert!(matches!(create(&dir.join("empty"), &Options::default(), |_, _| ControlFlow::Continue(())), Err(Error::Empty)));
+        assert!(matches!(create(&dir.join("absent"), &Options::default(), |_, _| ControlFlow::Continue(())), Err(Error::Io { .. })));
         for piece_length in [0, 1000, 8 * 1024, 32 * 1024 * 1024] {
             let options = Options { piece_length: Some(piece_length), ..Options::default() };
-            assert!(matches!(create(&dir.join("some"), &options, |_, _| {}), Err(Error::PieceLength)), "{piece_length}");
+            assert!(matches!(create(&dir.join("some"), &options, |_, _| ControlFlow::Continue(())), Err(Error::PieceLength)), "{piece_length}");
         }
         for name in ["", "..", "a/b"] {
             let options = Options { name: Some(name.into()), ..Options::default() };
-            assert!(matches!(create(&dir.join("some"), &options, |_, _| {}), Err(Error::BadName)), "{name:?}");
+            assert!(matches!(create(&dir.join("some"), &options, |_, _| ControlFlow::Continue(())), Err(Error::BadName)), "{name:?}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }

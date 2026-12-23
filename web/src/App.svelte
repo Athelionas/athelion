@@ -12,6 +12,7 @@
   import RemoveDialog from './components/RemoveDialog.svelte';
   import HistoryDialog from './components/HistoryDialog.svelte';
   import LogDialog from './components/LogDialog.svelte';
+  import CreateDialog from './components/CreateDialog.svelte';
   import SettingsDialog from './components/SettingsDialog.svelte';
   import Row from './components/Row.svelte';
   import Spark from './components/Spark.svelte';
@@ -59,6 +60,7 @@
   let configuring = $state(false);
   let charting = $state(false);
   let reading = $state(false);
+  let making = $state(false);
   let commanding = $state(false);
   let dragDepth = $state(0);
   let theme = $state<'dark' | 'light'>(
@@ -242,6 +244,7 @@
       { label: 'Open the settings', run: () => (configuring = true) },
       { label: 'Show the transfer history', run: () => (charting = true) },
       { label: 'Show the log', run: () => (reading = true) },
+      { label: 'Make a torrent of data on the server', run: () => (making = true) },
       { label: 'Alternative rates: switch on or off', run: toggleAlternative },
       { label: 'Lift the general rate limits', run: liftLimits },
       {
@@ -358,7 +361,7 @@
   const carriesFiles = (event: DragEvent) => event.dataTransfer?.types.includes('Files') ?? false;
 
   function onkeydown(event: KeyboardEvent) {
-    if (app.auth !== 'in' || removing || adding || configuring || charting || reading || commanding || event.altKey) return;
+    if (app.auth !== 'in' || removing || adding || configuring || charting || reading || making || commanding || event.altKey) return;
     const field = event.target instanceof HTMLInputElement && event.target.type !== 'checkbox';
     const typing = field || event.target instanceof HTMLTextAreaElement;
     if (event.ctrlKey || event.metaKey) {
@@ -500,6 +503,9 @@
         <span class="spacer"></span>
         <button class="icon-btn" onclick={() => (commanding = true)} title="Commands (Ctrl+K)" aria-label="Commands">
           <Icon name="search" />
+        </button>
+        <button class="icon-btn" onclick={() => (making = true)} title="Make a torrent of data on the server" aria-label="Make a torrent">
+          <Icon name="box" />
         </button>
         <button class="icon-btn" onclick={() => (configuring = true)} title="Settings" aria-label="Settings">
           <Icon name="sliders" />
@@ -682,6 +688,9 @@
   {/if}
   {#if reading}
     <LogDialog onclose={() => (reading = false)} />
+  {/if}
+  {#if making}
+    <CreateDialog labels={labels.map(([label]) => label)} onclose={() => (making = false)} />
   {/if}
   {#if removing}
     <RemoveDialog torrents={removing} onconfirm={confirmRemove} oncancel={() => (removing = null)} />

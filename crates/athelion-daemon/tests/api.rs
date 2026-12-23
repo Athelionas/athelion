@@ -169,7 +169,7 @@ async fn renames_files_and_directories_through_the_api() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, data).unwrap();
     }
-    let torrent = athelion_core::create::create(&downloads.join("pack"), &Default::default(), |_, _| {}).unwrap();
+    let torrent = athelion_core::create::create(&downloads.join("pack"), &Default::default(), |_, _| std::ops::ControlFlow::Continue(())).unwrap();
     let id = auth::hex(&Metainfo::from_bytes(&torrent).unwrap().info_hash);
     assert_eq!(daemon.send(Method::POST, "/torrents", cookie, torrent).await.status(), StatusCode::CREATED);
     daemon.wait_for_state(cookie, "seeding").await;
@@ -272,6 +272,116 @@ async fn renames_files_and_directories_through_the_api() {
 
 /// Files recorded under other paths are found there when the daemon starts.
 #[tokio::test(flavor = "multi_thread")]
+async fn makes_torrents_of_data_in_the_locations() {
+    let daemon = Daemon::start("makes_torrents_of_data_in_the_locations").await;
+    let cookie = &daemon.session().await;
+    let downloads = daemon.dir.join("downloads");
+    for (path, data) in
+        [("made/a.bin", vec![5u8; 300_000]), ("made/sub/b.bin", vec![6u8; 70_000]), ("made/empty", Vec::new()), ("single.bin", vec![7u8; 50_000])]
+    {
+        let path = downloads.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, data).unwrap();
+    }
+    std::os::unix::fs::symlink("/etc", downloads.join("link")).unwrap();
+    let path = |below: &str| downloads.join(below).to_str().unwrap().to_owned();
+
+    // The browser lists files where they are asked for, and no links.
+    let listed = daemon.json(&format!("/directories?path={}", path("")), cookie).await;
+    assert_eq!(listed["files"], serde_json::json!([]), "{listed}");
+    let listed = daemon.json(&format!("/directories?files=true&path={}", path("")), cookie).await;
+    assert_eq!(listed["directories"], serde_json::json!(["made"]), "{listed}");
+    assert_eq!(listed["files"], serde_json::json!([{ "name": "single.bin", "size": 50_000 }]), "{listed}");
+
+    // What is refused: outside the locations, through a link, a location
+    // itself, nothing there, and options that cannot be.
+    let create = |body: serde_json::Value| daemon.post_json("/creations", cookie, body);
+    for (body, status) in [
+        (serde_json::json!({ "path": "/etc" }), StatusCode::BAD_REQUEST),
+        (serde_json::json!({ "path": path("link") }), StatusCode::BAD_REQUEST),
+        (serde_json::json!({ "path": path("link/hostname") }), StatusCode::BAD_REQUEST),
+        (serde_json::json!({ "path": path("made/../../x") }), StatusCode::BAD_REQUEST),
+        (serde_json::json!({ "path": path("") }), StatusCode::BAD_REQUEST),
+        (serde_json::json!({ "path": path("absent") }), StatusCode::BAD_REQUEST),
+        (serde_json::json!({ "path": path("made"), "piece_length": 50_000 }), StatusCode::BAD_REQUEST),
+        (serde_json::json!({ "path": path("made"), "trackers": [["ftp://tracker.example.invalid/"]] }), StatusCode::BAD_REQUEST),
+        (serde_json::json!({ "path": path("made"), "web_seeds": ["udp://mirror.example.invalid/"] }), StatusCode::BAD_REQUEST),
+        (serde_json::json!({ "path": path("made"), "comment": "x".repeat(1001) }), StatusCode::BAD_REQUEST),
+        (serde_json::json!({ "path": path("made"), "format": "v3" }), StatusCode::UNPROCESSABLE_ENTITY),
+        (serde_json::json!({ "path": path("made"), "name": "other" }), StatusCode::UNPROCESSABLE_ENTITY),
+    ] {
+        let response = create(body.clone()).await;
+        assert_eq!(response.status(), status, "{body}: {}", response.text().await.unwrap());
+    }
+    assert_eq!(daemon.json("/creations", cookie).await, serde_json::json!([]));
+    assert_eq!(daemon.send(Method::POST, "/creations", "", b"{}".to_vec()).await.status(), StatusCode::UNAUTHORIZED);
+
+    // Made, and fetched: a torrent of the directory with what was asked for.
+    let asked = serde_json::json!({
+        "path": path("made"), "format": "hybrid", "piece_length": 32768, "private": true, "comment": " mock data ", "source": "TEST",
+        "trackers": [["http://tracker.example.invalid/announce"], []], "web_seeds": ["https://mirror.example.invalid/made/"],
+    });
+    let response = create(asked).await;
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    let first = serde_json::from_slice::<serde_json::Value>(&response.bytes().await.unwrap()).unwrap()["id"].as_u64().unwrap();
+    let daemon = &daemon;
+    let made = |id: u64| async move {
+        for _ in 0..200 {
+            let all = daemon.json("/creations", cookie).await;
+            let one = all.as_array().unwrap().iter().find(|one| one["id"] == id).expect("the creation is listed").clone();
+            if one["stage"] != "waiting" && one["stage"] != "hashing" {
+                return one;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("the torrent was not made in time");
+    };
+    let one = made(first).await;
+    assert_eq!((one["stage"].as_str(), one["done"].as_u64(), one["total"].as_u64()), (Some("done"), Some(370_000), Some(370_000)), "{one}");
+    assert_eq!((one["added"].as_bool(), &one["error"]), (Some(false), &serde_json::Value::Null), "{one}");
+    let fetched = daemon.send(Method::GET, &format!("/creations/{first}/file"), cookie, Vec::new()).await;
+    assert_eq!(fetched.headers()["content-type"], "application/x-bittorrent");
+    let meta = Metainfo::from_bytes(&fetched.bytes().await.unwrap()).unwrap();
+    assert_eq!((meta.name.as_str(), meta.piece_length, meta.private, meta.comment.as_deref()), ("made", 32768, true, Some("mock data")));
+    assert_eq!(auth::hex(&meta.info_hash), one["torrent"].as_str().unwrap());
+    assert!(meta.twin.is_some(), "both kinds of hashes");
+    assert_eq!(meta.trackers, [["http://tracker.example.invalid/announce"]]);
+    let named: Vec<&str> = meta.files.iter().filter(|file| !file.padding).map(|file| file.path.to_str().unwrap()).collect();
+    assert_eq!(named, ["made/a.bin", "made/empty", "made/sub/b.bin"]);
+    assert_eq!(daemon.json("/torrents", cookie).await.as_array().map(Vec::len), Some(0), "nothing was added");
+
+    // Made and added: the torrent seeds the data where it is.
+    let response = create(serde_json::json!({ "path": path("single.bin"), "add": true, "label": "made here" })).await;
+    let second = serde_json::from_slice::<serde_json::Value>(&response.bytes().await.unwrap()).unwrap()["id"].as_u64().unwrap();
+    let one = made(second).await;
+    assert_eq!(one["stage"], "done", "{one}");
+    daemon.wait_for_state(cookie, "seeding").await;
+    let torrents = daemon.json("/torrents", cookie).await;
+    let torrent = &torrents[0];
+    assert_eq!(
+        (torrent["id"].as_str(), torrent["label"].as_str(), torrent["name"].as_str()),
+        (one["torrent"].as_str(), Some("made here"), Some("single.bin")),
+        "{torrent}"
+    );
+    assert_eq!(daemon.json("/creations", cookie).await[1]["added"], true);
+    // The same again is made, and says why it was not added.
+    let response = create(serde_json::json!({ "path": path("single.bin"), "add": true })).await;
+    let third = serde_json::from_slice::<serde_json::Value>(&response.bytes().await.unwrap()).unwrap()["id"].as_u64().unwrap();
+    let one = made(third).await;
+    assert_eq!((one["stage"].as_str(), one["added"].as_bool()), (Some("done"), Some(false)), "{one}");
+    assert!(one["error"].as_str().unwrap().contains("already been added"), "{one}");
+
+    // Dropped: forgotten, and its file with it.
+    let route = format!("/creations/{first}");
+    assert_eq!(daemon.send(Method::DELETE, &route, cookie, Vec::new()).await.status(), StatusCode::NO_CONTENT);
+    assert_eq!(daemon.send(Method::DELETE, &route, cookie, Vec::new()).await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(daemon.send(Method::GET, &format!("{route}/file"), cookie, Vec::new()).await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(daemon.json("/creations", cookie).await.as_array().map(Vec::len), Some(2));
+    // The data is as it was.
+    assert_eq!(std::fs::read(downloads.join("made/a.bin")).unwrap(), vec![5u8; 300_000]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn finds_renamed_files_again_at_the_start() {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("finds_renamed_files_again_at_the_start-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -313,7 +423,7 @@ async fn settles_a_renaming_that_was_cut_short() {
         std::fs::create_dir_all(downloads.join("pack")).unwrap();
         std::fs::write(downloads.join("pack").join(path), data).unwrap();
     }
-    let torrent = athelion_core::create::create(&downloads.join("pack"), &Default::default(), |_, _| {}).unwrap();
+    let torrent = athelion_core::create::create(&downloads.join("pack"), &Default::default(), |_, _| std::ops::ControlFlow::Continue(())).unwrap();
     let meta = Metainfo::from_bytes(&torrent).unwrap();
     // As the end left it: the first file has its new name, the second has
     // both (linked, not yet unlinked), the third still its old one; the
@@ -360,7 +470,7 @@ async fn a_download_that_receives_nothing_gives_up_its_place() {
     let settings = Settings { dht: None, policy: Policy { allow_private_addresses: true }, ..Settings::default() };
     // Two megabytes that a separate session seeds, and five bytes nobody has.
     std::fs::write(seed_dir.join("large.bin"), (0..2_000_000u32).map(|i| (i % 251) as u8).collect::<Vec<u8>>()).unwrap();
-    let large = athelion_core::create::create(&seed_dir.join("large.bin"), &Default::default(), |_, _| {}).unwrap();
+    let large = athelion_core::create::create(&seed_dir.join("large.bin"), &Default::default(), |_, _| std::ops::ControlFlow::Continue(())).unwrap();
     let seed_session = Session::bind("127.0.0.1:0".parse().unwrap(), settings.clone()).await.unwrap();
     let mut seed = seed_session.add(Metainfo::from_bytes(&large).unwrap(), Options { download_dir: seed_dir, ..Options::default() }).unwrap();
     seed.wait_complete().await.unwrap();
@@ -1756,7 +1866,8 @@ async fn saves_elsewhere_moves_data_and_bans_addresses() {
     std::fs::create_dir_all(daemon.dir.join("downloads/albums")).unwrap();
     std::fs::write(daemon.dir.join("downloads/a-file"), b"x").unwrap();
     let listed = daemon.json("/directories", cookie).await;
-    let expected = serde_json::json!({ "path": path("downloads"), "parent": null, "exists": true, "directories": ["albums", "Films"], "truncated": false });
+    let expected =
+        serde_json::json!({ "path": path("downloads"), "parent": null, "exists": true, "directories": ["albums", "Films"], "files": [], "truncated": false });
     assert_eq!(listed, expected);
     let below = daemon.json(&format!("/directories?path={}", path("downloads/Films")), cookie).await;
     assert_eq!((&below["parent"], &below["directories"]), (&serde_json::json!(path("downloads")), &serde_json::json!(["2026"])));

@@ -11,7 +11,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("usage: create <file | directory> <new.torrent>".into());
     };
     let options = Options { comment: Some("made with athelion-core".into()), ..Options::default() };
-    let torrent = create(Path::new(&data), &options, |_done, _total| {})?;
+    let torrent = create(Path::new(&data), &options, |_done, _total| std::ops::ControlFlow::Continue(()))?;
     std::fs::write(&out, torrent)?;
     Ok(())
 }

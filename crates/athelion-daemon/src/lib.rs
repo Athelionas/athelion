@@ -8,6 +8,7 @@ pub mod admin;
 pub mod api;
 pub mod auth;
 pub mod config;
+pub mod creation;
 pub mod db;
 pub mod log;
 pub mod manager;

@@ -92,6 +92,14 @@ pub enum Error {
     NotBanned,
     #[error("no such torrent")]
     NotFound,
+    #[error("{0}")]
+    BadCreation(String),
+    #[error("too many torrents are being made; wait for one to finish or drop one")]
+    TooManyCreations,
+    #[error("no such torrent in the making")]
+    NoSuchCreation,
+    #[error("the torrent is not made yet")]
+    CreationUnfinished,
     #[error("database error: {0}")]
     Db(#[from] redb::Error),
 }
@@ -295,8 +303,17 @@ pub struct DirectoryView {
     pub exists: bool,
     /// The names of the directories in it, in alphabetical order.
     pub directories: Vec<String>,
+    /// The files in it, in alphabetical order, where they were asked for.
+    pub files: Vec<FileListed>,
     /// Whether there were more than are listed.
     pub truncated: bool,
+}
+
+/// A file in a directory of one of the locations.
+#[derive(Debug, Clone, Serialize)]
+pub struct FileListed {
+    pub name: String,
+    pub size: u64,
 }
 
 /// No more directories than this are listed for one.
@@ -1030,7 +1047,11 @@ pub struct Manager {
     operations: tokio::sync::Mutex<()>,
     /// Set when the daemon stops: a copy under way gives up at once and
     /// is finished at the next start.
-    stopping: Arc<AtomicBool>,
+    pub(crate) stopping: Arc<AtomicBool>,
+    /// Torrents in the making. Never held across an await.
+    creations: Mutex<crate::creation::Creations>,
+    /// One torrent is hashed at a time.
+    pub(crate) creating: Arc<tokio::sync::Semaphore>,
 }
 
 impl Manager {
@@ -1125,6 +1146,8 @@ impl Manager {
             torrents: Mutex::new(torrents),
             operations: tokio::sync::Mutex::new(()),
             stopping: Arc::new(AtomicBool::new(false)),
+            creations: Mutex::default(),
+            creating: Arc::new(tokio::sync::Semaphore::new(1)),
         };
         manager.apply_rates();
         let manager = Arc::new(manager);
@@ -1583,7 +1606,7 @@ impl Manager {
     /// The directories in `requested` (the default location if `None`),
     /// for choosing where to save: names only, no files, and nothing
     /// outside the configured locations.
-    pub async fn directories(&self, requested: Option<PathBuf>) -> Result<DirectoryView, Error> {
+    pub async fn directories(&self, requested: Option<PathBuf>, files: bool) -> Result<DirectoryView, Error> {
         let dir = self.place(requested).await?;
         let roots = std::iter::once(&self.locations.default).chain(&self.locations.allowed);
         let parent = dir.parent().filter(|parent| roots.clone().any(|root| parent.starts_with(root))).map(Path::to_owned);
@@ -1595,24 +1618,43 @@ impl Manager {
                 Err(error) => return Err(error),
             };
             // What a symbolic link points to is not listed: nothing is saved through one.
-            let directories = entries.filter_map(Result::ok).filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()));
-            let mut names: Vec<String> = directories.filter_map(|entry| entry.file_name().into_string().ok()).collect();
+            let (mut names, mut found) = (Vec::new(), Vec::new());
+            for entry in entries.filter_map(Result::ok) {
+                let (Ok(kind), Ok(name)) = (entry.file_type(), entry.file_name().into_string()) else { continue };
+                if kind.is_dir() {
+                    names.push(name);
+                } else if files && kind.is_file() {
+                    found.push(FileListed { name, size: entry.metadata().map_or(0, |data| data.len()) });
+                }
+            }
             names.sort_by_key(|name| name.to_lowercase());
-            Ok(Some(names))
+            found.sort_by_key(|file| file.name.to_lowercase());
+            Ok(Some((names, found)))
         })
         .await
         .expect("listing task panicked")
         .map_err(|error| Error::BadDirectory(format!("the directory cannot be read: {error}")))?;
         let exists = found.is_some();
-        let mut directories = found.unwrap_or_default();
-        let truncated = directories.len() > MAX_LISTED_DIRECTORIES;
+        let (mut directories, mut files) = found.unwrap_or_default();
+        let truncated = directories.len() > MAX_LISTED_DIRECTORIES || files.len() > MAX_LISTED_DIRECTORIES;
         directories.truncate(MAX_LISTED_DIRECTORIES);
-        Ok(DirectoryView { path: dir, parent, exists, directories, truncated })
+        files.truncate(MAX_LISTED_DIRECTORIES);
+        Ok(DirectoryView { path: dir, parent, exists, directories, files, truncated })
+    }
+
+    /// Whether `path` is one of the configured locations itself.
+    pub(crate) fn is_location(&self, path: &Path) -> bool {
+        std::iter::once(&self.locations.default).chain(&self.locations.allowed).any(|root| root == path)
+    }
+
+    pub(crate) fn creations(&self) -> std::sync::MutexGuard<'_, crate::creation::Creations> {
+        self.creations.lock().expect("creations lock poisoned")
     }
 
     /// Checks a directory asked for through the API: it must lie in one of
     /// the configured locations, without `..` or symbolic links on the way.
-    async fn place(&self, requested: Option<PathBuf>) -> Result<PathBuf, Error> {
+    /// A path to a file passes the same way.
+    pub(crate) async fn place(&self, requested: Option<PathBuf>) -> Result<PathBuf, Error> {
         let Some(dir) = requested else { return Ok(self.locations.default.clone()) };
         let bad = |why: &str| Error::BadDirectory(why.to_owned());
         let plain = dir.components().all(|part| matches!(part, Component::RootDir | Component::Normal(_)));
@@ -2089,27 +2131,7 @@ impl Manager {
     /// with its resume data takes a moment.
     pub async fn set_web_seeds(&self, id: &InfoHash, seeds: Option<Vec<String>>) -> Result<(), Error> {
         let _guard = self.operations.lock().await;
-        let cleaned = match seeds {
-            Some(seeds) => {
-                let mut cleaned: Vec<String> = Vec::new();
-                for url in seeds {
-                    let url = url.trim().to_owned();
-                    let web = url.starts_with("http://") || url.starts_with("https://");
-                    if !web || url.len() > MAX_WEB_SEED_LENGTH || url.chars().any(char::is_control) || tracker::check_url(&url).is_err() {
-                        // The rejected text is echoed back; keep it short.
-                        return Err(Error::BadWebSeed(url.chars().filter(|c| !c.is_control()).take(100).collect()));
-                    }
-                    if !cleaned.contains(&url) {
-                        cleaned.push(url);
-                    }
-                }
-                if cleaned.len() > MAX_WEB_SEEDS {
-                    return Err(Error::TooManyWebSeeds);
-                }
-                Some(cleaned)
-            }
-            None => None,
-        };
+        let cleaned = seeds.map(Manager::checked_web_seeds).transpose()?;
         let (record, running) = {
             let mut torrents = self.torrents();
             let entry = torrents.get_mut(id).ok_or(Error::NotFound)?;
@@ -2135,30 +2157,7 @@ impl Manager {
 
     pub async fn set_trackers(&self, id: &InfoHash, tiers: Vec<Vec<String>>) -> Result<(), Error> {
         let _guard = self.operations.lock().await;
-        let mut seen = HashSet::new();
-        let mut cleaned = Vec::new();
-        for tier in tiers {
-            let mut urls = Vec::new();
-            for url in tier {
-                let url = url.trim().to_owned();
-                if tracker::check_url(&url).is_err() {
-                    // The rejected text is echoed back; keep it short.
-                    return Err(Error::BadTracker(url.chars().filter(|c| !c.is_control()).take(100).collect()));
-                }
-                if seen.insert(url.clone()) {
-                    urls.push(url);
-                }
-            }
-            if urls.len() > MAX_TIER_SIZE {
-                return Err(Error::TooManyTrackers);
-            }
-            if !urls.is_empty() {
-                cleaned.push(urls);
-            }
-        }
-        if cleaned.len() > MAX_TIERS {
-            return Err(Error::TooManyTrackers);
-        }
+        let cleaned = Manager::checked_tiers(tiers)?;
         let (record, searching) = {
             let mut torrents = self.torrents();
             let entry = torrents.get_mut(id).ok_or(Error::NotFound)?;
@@ -2184,6 +2183,57 @@ impl Manager {
         }
         let id = *id;
         Ok(blocking(&self.db, move |db| db.update_torrent(&id, &record, None)).await?)
+    }
+
+    /// Web seeds as they are stored: trimmed, each once; refused if one is
+    /// not an `http` or `https` address or there are too many.
+    pub(crate) fn checked_web_seeds(seeds: Vec<String>) -> Result<Vec<String>, Error> {
+        let mut cleaned: Vec<String> = Vec::new();
+        for url in seeds {
+            let url = url.trim().to_owned();
+            let web = url.starts_with("http://") || url.starts_with("https://");
+            if !web || url.len() > MAX_WEB_SEED_LENGTH || url.chars().any(char::is_control) || tracker::check_url(&url).is_err() {
+                // The rejected text is echoed back; keep it short.
+                return Err(Error::BadWebSeed(url.chars().filter(|c| !c.is_control()).take(100).collect()));
+            }
+            if !cleaned.contains(&url) {
+                cleaned.push(url);
+            }
+        }
+        if cleaned.len() > MAX_WEB_SEEDS {
+            return Err(Error::TooManyWebSeeds);
+        }
+        Ok(cleaned)
+    }
+
+    /// Tracker addresses as they are stored: trimmed, each once, empty
+    /// tiers left out; refused if one cannot be used or there are too many.
+    pub(crate) fn checked_tiers(tiers: Vec<Vec<String>>) -> Result<Vec<Vec<String>>, Error> {
+        let mut seen = HashSet::new();
+        let mut cleaned = Vec::new();
+        for tier in tiers {
+            let mut urls = Vec::new();
+            for url in tier {
+                let url = url.trim().to_owned();
+                if tracker::check_url(&url).is_err() {
+                    // The rejected text is echoed back; keep it short.
+                    return Err(Error::BadTracker(url.chars().filter(|c| !c.is_control()).take(100).collect()));
+                }
+                if seen.insert(url.clone()) {
+                    urls.push(url);
+                }
+            }
+            if urls.len() > MAX_TIER_SIZE {
+                return Err(Error::TooManyTrackers);
+            }
+            if !urls.is_empty() {
+                cleaned.push(urls);
+            }
+        }
+        if cleaned.len() > MAX_TIERS {
+            return Err(Error::TooManyTrackers);
+        }
+        Ok(cleaned)
     }
 
     /// Closes a torrent's connection to a peer, without banning it.
@@ -2798,7 +2848,7 @@ fn file_views(meta: &Metainfo, record: &TorrentRecord, resume: Option<&[u8]>) ->
     files.collect()
 }
 
-fn unix_now() -> u64 {
+pub(crate) fn unix_now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 

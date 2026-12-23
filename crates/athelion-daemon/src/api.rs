@@ -278,6 +278,9 @@ pub fn router(state: AppState) -> Router {
         .route("/labels", get(labels))
         .route("/labels/{name}", put(set_label_settings).delete(remove_label_settings))
         .route("/directories", get(directories))
+        .route("/creations", get(creations).post(create))
+        .route("/creations/{id}", axum::routing::delete(drop_creation))
+        .route("/creations/{id}/file", get(creation_file))
         .route("/status", get(status))
         .route("/bans", get(bans).post(ban))
         .route("/bans/{address}", axum::routing::delete(unban))
@@ -318,11 +321,13 @@ impl IntoResponse for manager::Error {
             | manager::Error::BadTags
             | manager::Error::BadColor
             | manager::Error::TooManyLabels
+            | manager::Error::BadCreation(_)
             | manager::Error::TooManyTrackers => failure(StatusCode::BAD_REQUEST, &self.to_string()),
             manager::Error::Pending | manager::Error::Duplicate | manager::Error::Moving | manager::Error::Move(_) | manager::Error::TooManyBans => {
                 failure(StatusCode::CONFLICT, &self.to_string())
             }
-            manager::Error::NotFound | manager::Error::NotBanned => failure(StatusCode::NOT_FOUND, &self.to_string()),
+            manager::Error::TooManyCreations | manager::Error::CreationUnfinished => failure(StatusCode::CONFLICT, &self.to_string()),
+            manager::Error::NotFound | manager::Error::NotBanned | manager::Error::NoSuchCreation => failure(StatusCode::NOT_FOUND, &self.to_string()),
             manager::Error::Db(error) => internal("database operation failed", error),
         }
     }
@@ -1050,12 +1055,46 @@ async fn locations(State(state): State<AppState>) -> Response {
 #[serde(deny_unknown_fields)]
 struct DirectoryQuery {
     path: Option<PathBuf>,
+    /// Also the files, for choosing what to make a torrent of.
+    #[serde(default)]
+    files: bool,
 }
 
 /// The directories in one of the locations, for choosing where to save.
 async fn directories(State(state): State<AppState>, Query(query): Query<DirectoryQuery>) -> Response {
-    match state.manager.directories(query.path).await {
+    match state.manager.directories(query.path, query.files).await {
         Ok(view) => Json(view).into_response(),
+        Err(error) => error.into_response(),
+    }
+}
+
+/// The torrents being made of data in the locations, and those made.
+async fn creations(State(state): State<AppState>) -> Response {
+    Json(state.manager.creations_view()).into_response()
+}
+
+/// Starts making a torrent of a file or directory in one of the locations.
+async fn create(State(state): State<AppState>, Json(new): Json<crate::creation::NewCreation>) -> Response {
+    match state.manager.create(new).await {
+        Ok(id) => (StatusCode::ACCEPTED, Json(json!({ "id": id }))).into_response(),
+        Err(error) => error.into_response(),
+    }
+}
+
+async fn drop_creation(State(state): State<AppState>, Path(id): Path<u64>) -> Response {
+    done(state.manager.drop_creation(id))
+}
+
+/// The torrent file a creation made.
+async fn creation_file(State(state): State<AppState>, Path(id): Path<u64>) -> Response {
+    match state.manager.creation_file(id) {
+        Ok(file) => {
+            let headers = [
+                (axum::http::header::CONTENT_TYPE, "application/x-bittorrent".to_owned()),
+                (axum::http::header::CONTENT_DISPOSITION, format!("attachment; filename=\"made-{id}.torrent\"")),
+            ];
+            (headers, file.as_ref().clone()).into_response()
+        }
         Err(error) => error.into_response(),
     }
 }

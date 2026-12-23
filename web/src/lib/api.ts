@@ -166,8 +166,43 @@ export interface Directory {
   /** Whether it is there yet. */
   exists: boolean;
   directories: string[];
+  /** The files in it, where they were asked for. */
+  files: { name: string; size: number }[];
   /** Whether there are more than are listed. */
   truncated: boolean;
+}
+
+/** What a torrent is made of and with. */
+export interface NewCreation {
+  /** A file or directory in one of the places torrents may be saved to. */
+  path: string;
+  format: 'v1' | 'v2' | 'hybrid';
+  /** Bytes per piece; chosen by the size if left out. */
+  piece_length?: number;
+  trackers: string[][];
+  web_seeds: string[];
+  private: boolean;
+  comment?: string;
+  source?: string;
+  /** Add the torrent here once it is made, to seed the data where it is. */
+  add: boolean;
+  label?: string;
+}
+
+/** A torrent in the making, or made since the daemon started. */
+export interface Creation {
+  id: number;
+  path: string;
+  format: 'v1' | 'v2' | 'hybrid';
+  stage: 'waiting' | 'hashing' | 'done' | 'failed' | 'stopped';
+  done: number;
+  total: number;
+  /** Why it failed, or why the torrent made could not be added. */
+  error: string | null;
+  /** The info-hash of the torrent made. */
+  torrent: string | null;
+  added: boolean;
+  started_at: number;
 }
 
 /** Where torrents may be saved: the default directory and further ones, including what is below them. */
@@ -360,8 +395,16 @@ export const api = {
     request('PUT', `/labels/${encodeURIComponent(name)}`, JSON.stringify(settings), 'application/json'),
   /** Takes the settings from a label; the torrents keep it. */
   removeLabelSettings: (name: string) => request('DELETE', `/labels/${encodeURIComponent(name)}`),
-  directories: async (path?: string): Promise<Directory> =>
-    (await request('GET', path ? `/directories?path=${encodeURIComponent(path)}` : '/directories')).json(),
+  directories: async (path?: string, files = false): Promise<Directory> => {
+    const query = [path ? `path=${encodeURIComponent(path)}` : '', files ? 'files=true' : ''].filter(Boolean).join('&');
+    return (await request('GET', query ? `/directories?${query}` : '/directories')).json();
+  },
+  creations: async (): Promise<Creation[]> => (await request('GET', '/creations')).json(),
+  /** Starts making a torrent of data that is on the server already. */
+  create: async (what: NewCreation): Promise<{ id: number }> =>
+    (await request('POST', '/creations', JSON.stringify(what), 'application/json')).json(),
+  /** Forgets a torrent that was made; one in the making stops. */
+  dropCreation: (id: number) => request('DELETE', `/creations/${id}`),
   status: async (): Promise<DaemonStatus> => (await request('GET', '/status')).json(),
   relocate: (id: string, dir: string) =>
     request('PUT', `/torrents/${id}/location`, JSON.stringify({ download_dir: dir }), 'application/json'),

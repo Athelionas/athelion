@@ -176,6 +176,7 @@ fn create(args: &[&str]) -> Result<(), Box<dyn Error>> {
             shown = percent;
             eprint!("\rhashing: {percent:3}%");
         }
+        std::ops::ControlFlow::Continue(())
     })?;
     if watched {
         eprintln!();
