@@ -57,6 +57,8 @@ const MIN_WINDOW: f64 = (2 * MSS) as f64;
 const MAX_WINDOW: f64 = (4 << 20) as f64;
 /// Bytes received and not yet taken by the reader, at most.
 const RECEIVE_BUFFER: usize = 1 << 20;
+/// How many packets that wait already are answered with one acknowledgement.
+const ACK_TOGETHER: usize = 8;
 /// Packets kept that arrived before the ones preceding them.
 const MAX_OUT_OF_ORDER: usize = 1024;
 /// Packets sent and not yet acknowledged, at most.
@@ -953,13 +955,13 @@ impl Connection {
         if accepted.try_send((theirs, self.peer)).is_err() {
             return self.send(ST_RESET, self.send_id, self.seq, &[]).await;
         }
-        self.handle(first).await;
+        self.handle(first, &mut packets).await;
         self.run(packets, ours).await;
     }
 
     /// Handles one packet of an open connection. Returns `false` if the
     /// peer ended the connection abruptly.
-    async fn handle(&mut self, packet: Packet) -> bool {
+    async fn handle(&mut self, packet: Packet, packets: &mut mpsc::Receiver<Packet>) -> bool {
         if packet.header.kind == ST_RESET {
             return false;
         }
@@ -971,7 +973,23 @@ impl Connection {
         self.probed = false;
         tracing::trace!(kind = packet.header.kind, ack = packet.header.ack, seq = packet.header.seq, sack = ?packet.sack, front = ?self.unacked.front().map(|sent| sent.seq), unacked = self.unacked.len(), flight = self.flight, "uTP in");
         self.on_ack(&packet);
-        if self.on_data(packet) {
+        let mut owed = self.on_data(packet);
+        // Packets that arrived together are answered together: one
+        // acknowledgement says all that several would, and every one
+        // sent is a system call here and a packet to handle there.
+        for _ in 1..ACK_TOGETHER {
+            let Ok(next) = packets.try_recv() else { break };
+            if next.header.kind == ST_RESET {
+                return false;
+            }
+            if next.header.kind == ST_SYN {
+                continue;
+            }
+            self.reply_delay = now_micros().wrapping_sub(next.header.timestamp);
+            self.on_ack(&next);
+            owed |= self.on_data(next);
+        }
+        if owed {
             self.acknowledge().await;
         }
         self.resend().await;
@@ -1019,7 +1037,7 @@ impl Connection {
             }
             match step {
                 Step::Packet(Some(packet)) => {
-                    if !self.handle(packet).await {
+                    if !self.handle(packet, &mut packets).await {
                         break true; // the peer is gone; there is no one to tell
                     }
                 }

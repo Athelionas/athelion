@@ -6,6 +6,59 @@ Changes that are not released yet are collected under "Unreleased".
 
 ## Unreleased
 
+### Added
+
+- Torrents can be made of data on the server in the web UI ("Make a
+  torrent" in the toolbar and the command palette) and through the API
+  (`/api/v1/creations`): of a file or directory inside the download
+  locations, in the v1, v2 or hybrid format, with trackers in tiers, web
+  seeds, comment, source and the private flag. The finished file can be
+  downloaded and the torrent added for seeding at once. One torrent is
+  hashed at a time; the making can be stopped.
+- `GET /api/v1/directories?files=true` lists the files of a directory
+  beside its subdirectories.
+- The screens of the web UI are tested in a browser with Playwright, in
+  both themes and at three widths, with checks for text that is cut off,
+  lies outside its box or has too little contrast.
+
+### Changed
+
+- On a narrow screen the header of the web UI takes two rows, so that
+  the filters and the rates are no longer cut off.
+- Faint labels of the dark theme are lighter and can be read.
+- The library `athelion-core` has a new shape, meant to last; programs
+  that use it must be adapted:
+  - Types of settings, options and views, and the enums that may gain
+    members, are non-exhaustive. `torrent::Options::new(dir)` makes
+    options; `dht::Config::new`, `tracker::Policy::with_private_addresses`
+    and `torrent::Progress::new` exist for the same reason.
+  - `InfoHashes` holds the hashes of a torrent or a magnet link
+    (`Metainfo::hashes`, `Magnet::hashes`) in place of separate fields.
+  - Files are prioritised with one list, `Options::file_priorities` and
+    `Torrent::set_file_priorities`, of `torrent::Priority`.
+    `Options::web_seeds` takes the place of the torrent's own web seeds.
+  - `create::create` reports `create::Progress` and returns
+    `create::Created`: the file and its hashes.
+  - `Torrent::info_hash` and `Torrent::metainfo` are new;
+    `Torrent::absent` gives a `Bitfield`; `wait_complete` takes `&self`.
+    What a program tells a torrent is carried out in the order given and
+    is not dropped while the torrent is busy.
+  - `dht::Config::default()` names no bootstrap host. The commonly used
+    ones, run by third parties, are `dht::Config::public_bootstrap()`.
+  - `Encryption` and `RateGroup` are found under `session`. The storage
+    of a torrent, the encoding of resume data, the obfuscation module
+    and the handshake's reserved bytes are no longer public;
+    `wire::Handshake::new` makes a handshake, `storage::Open` says how a
+    file is opened, and `Metainfo::answer_hash_request` is the new name
+    of `Metainfo::hashes`.
+  - Errors expose no type of another library: `tracker::Error::Http`
+    carries a status and a message.
+- The peer id carries the version of the release.
+- Less processor time for a transfer: an obfuscated connection no
+  longer encrypts the same bytes again when the socket is full, and
+  packets of a uTP connection that arrive together are acknowledged
+  together.
+
 ## 0.6.1
 
 ### Changed

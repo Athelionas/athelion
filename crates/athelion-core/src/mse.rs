@@ -163,7 +163,7 @@ impl Link {
         let (decrypt, encrypt) = ciphers.unzip();
         Link {
             reader: Reader { inner: reader, prefix, taken: 0, cipher: decrypt },
-            writer: Writer { inner: writer, cipher: encrypt, scratch: Vec::new() },
+            writer: Writer { inner: writer, cipher: encrypt, scratch: Vec::new(), sent: 0 },
             encrypted,
             utp,
         }
@@ -425,14 +425,21 @@ impl Rc4 {
         Rc4 { state, i: 0, j: 0 }
     }
 
+    /// Every byte of a transfer passes here, so that the loop keeps
+    /// what it counts in registers and reads each entry of the state once.
     fn apply(&mut self, data: &mut [u8]) {
+        let (mut i, mut j) = (self.i, self.j);
+        let state = &mut self.state;
         for byte in data {
-            self.i = self.i.wrapping_add(1);
-            self.j = self.j.wrapping_add(self.state[usize::from(self.i)]);
-            self.state.swap(usize::from(self.i), usize::from(self.j));
-            let sum = self.state[usize::from(self.i)].wrapping_add(self.state[usize::from(self.j)]);
-            *byte ^= self.state[usize::from(sum)];
+            i = i.wrapping_add(1);
+            let first = state[usize::from(i)];
+            j = j.wrapping_add(first);
+            let second = state[usize::from(j)];
+            state[usize::from(i)] = second;
+            state[usize::from(j)] = first;
+            *byte ^= state[usize::from(first.wrapping_add(second))];
         }
+        (self.i, self.j) = (i, j);
     }
 }
 
@@ -465,7 +472,9 @@ impl AsyncRead for Reader {
 pub(crate) struct Writer {
     inner: WriteSide,
     cipher: Option<Rc4>,
+    /// The encrypted part being written, and how much of it is out.
     scratch: Vec<u8>,
+    sent: usize,
 }
 
 impl AsyncWrite for Writer {
@@ -474,20 +483,30 @@ impl AsyncWrite for Writer {
         let Some(cipher) = &mut this.cipher else {
             return Pin::new(&mut this.inner).poll_write(cx, buf);
         };
-        // The cipher may only advance by what the socket accepts, so the
-        // encryption is tried on a copy first.
-        let mut advanced = cipher.clone();
-        this.scratch.clear();
-        this.scratch.extend_from_slice(&buf[..buf.len().min(MAX_CHUNK)]);
-        advanced.apply(&mut this.scratch);
-        let result = Pin::new(&mut this.inner).poll_write(cx, &this.scratch);
-        if let Poll::Ready(Ok(written)) = result {
-            match written == this.scratch.len() {
-                true => *cipher = advanced,
-                false => cipher.apply(&mut this.scratch[..written]),
+        // A part of what is to be written is encrypted once and held
+        // until the socket has taken all of it; only then is it reported
+        // as written. A caller that is told to wait comes back with the
+        // same bytes, as `write_all` and a buffered writer do, and finds
+        // them encrypted already.
+        if this.scratch.is_empty() {
+            this.scratch.extend_from_slice(&buf[..buf.len().min(MAX_CHUNK)]);
+            cipher.apply(&mut this.scratch);
+            this.sent = 0;
+        }
+        if this.scratch.len() > buf.len() {
+            return Poll::Ready(Err(io::Error::new(io::ErrorKind::InvalidInput, "a write was not taken up where it was left")));
+        }
+        while this.sent < this.scratch.len() {
+            match Pin::new(&mut this.inner).poll_write(cx, &this.scratch[this.sent..]) {
+                Poll::Ready(Ok(0)) => return Poll::Ready(Err(io::ErrorKind::WriteZero.into())),
+                Poll::Ready(Ok(written)) => this.sent += written,
+                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                Poll::Pending => return Poll::Pending,
             }
         }
-        result
+        let written = this.scratch.len();
+        this.scratch.clear();
+        Poll::Ready(Ok(written))
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
