@@ -6,6 +6,15 @@ Changes that are not released yet are collected under "Unreleased".
 
 ## Unreleased
 
+## 0.6.1
+
+### Changed
+
+- The Arch package of a release carries the time of the tag's commit as
+  its build date. With that, both files of a release can be built again
+  from the tag (`packaging/ci.sh`) and compared byte for byte with the
+  published ones.
+
 ## 0.6.0
 
 ### Added

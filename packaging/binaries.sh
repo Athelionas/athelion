@@ -34,6 +34,11 @@ mkdir -p "$out/build"
 git clone --quiet --depth 1 --branch "v$version" "$url" "$out/tag"
 "$out/tag/packaging/aur.sh" "$url" "tag=v$version" "$out/build"
 export PACKAGER='athelion release build'
+# The package says it was built when the tag's commit was made, whoever
+# builds it and when: makepkg takes its build date and the dates of its
+# files from here.
+SOURCE_DATE_EPOCH=$(git -C "$out/tag" log -1 --format=%ct)
+export SOURCE_DATE_EPOCH
 if [[ -n $plain ]]; then
     (cd "$out/build" && makepkg -d -f)
 else
