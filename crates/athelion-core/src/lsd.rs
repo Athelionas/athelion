@@ -325,10 +325,18 @@ mod network_tests {
         // Another client on that interface is heard.
         let other = sender("lo");
         other.send_to(encode(51413, &[[0xab; 20]], "another-client", false).as_bytes(), (GROUP, PORT)).await.unwrap();
-        let event = tokio::time::timeout(std::time::Duration::from_secs(3), heard.recv()).await;
+        // (Whatever else on this host announces the same is heard too: this one is waited for.)
+        let ours = async {
+            while let Some(Event::LocalPeers(peers)) = heard.recv().await {
+                if peers.iter().any(|peer| peer.port() == 51413) {
+                    return true;
+                }
+            }
+            false
+        };
+        let found = tokio::time::timeout(std::time::Duration::from_secs(3), ours).await;
         task.abort();
-        let Ok(Some(Event::LocalPeers(peers))) = event else { panic!("the announcement of another client was not heard") };
-        assert_eq!(peers[0].port(), 51413);
+        assert_eq!(found, Ok(true), "the announcement of another client was not heard");
     }
 
     /// On a host with several interfaces, only those named are used. Needs
