@@ -315,7 +315,14 @@ impl Storage {
                     remove_empty_above(root, &hidden);
                 }
             }
-            let before = place.found()?.map(|found| found.len);
+            let found = place.found()?;
+            // (Said here, and not left to the opening of the file: the
+            // size of a directory depends on the file system.)
+            if found.as_ref().is_some_and(|found| found.is_dir) {
+                let message = format!("a directory lies where a file belongs, at {}", place.path().display());
+                return Err(io::Error::new(io::ErrorKind::AlreadyExists, message));
+            }
+            let before = found.map(|found| found.len);
             if before.is_some_and(|len| len > entry.length) {
                 let message = format!("a larger file already exists at {}", place.path().display());
                 return Err(io::Error::new(io::ErrorKind::AlreadyExists, message));

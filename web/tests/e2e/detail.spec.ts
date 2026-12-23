@@ -354,7 +354,7 @@ test.describe('the states of a torrent', () => {
     const main = pane.locator('.hero .buttons button').first();
     await expect(pane.locator('.status')).toHaveText('Error');
     await expect(pane.locator('.status')).toHaveClass(/error/);
-    await expect(pane.locator('.error-text')).toHaveText(/Is a directory/);
+    await expect(pane.locator('.error-text')).toHaveText(/a directory lies where a file belongs/i);
     await expect(main).toHaveText('Try again');
     await look(app, 'error');
     // The three buttons stay within the column of the pane, as everything below them does.

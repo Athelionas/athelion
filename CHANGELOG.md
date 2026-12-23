@@ -79,6 +79,8 @@ Changes that are not released yet are collected under "Unreleased".
 - A torrent in the v2 or hybrid format made of a directory that holds
   one file of the directory's own name was read as a single file, and
   could not be downloaded into the directory it was made of.
+- A directory lying where a file of a torrent belongs is reported as
+  that; on some file systems the message spoke of a larger file.
 - Web UI: a folder was renamed with the wrong path; a refused move
   closed its form; a port below 1024 was sent to the daemon instead of
   being refused in the dialog; marks stayed on torrents that had been

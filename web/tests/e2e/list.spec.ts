@@ -346,7 +346,7 @@ test('a row shows the name, state, size, progress and rates of a torrent in each
   const failed = row(app, 'blocked');
   await expect(failed).toHaveClass(/\berror\b/);
   await expect(failed.locator('.state')).toHaveText('Error');
-  await expect(failed.locator('.sub')).toContainText('Is a directory');
+  await expect(failed.locator('.sub')).toContainText('directory lies where a file belongs');
   await expect(failed.getByRole('button', { name: 'Try again' })).toHaveCount(1);
   await expect(filterButton(app, 'Errors')).toHaveClass(/alert/);
 });
