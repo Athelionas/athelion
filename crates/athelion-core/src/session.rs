@@ -181,6 +181,9 @@ pub(crate) struct Inner {
     /// Permits that are to go since the limit was lowered, and are held
     /// by connections for now.
     owed: Mutex<usize>,
+    /// How many of those torrents have been told to close, and have not
+    /// been seen to end yet.
+    closing: std::sync::atomic::AtomicUsize,
     /// Turns for checking a torrent's data in full: a few at a time.
     pub(crate) checks: Arc<Semaphore>,
     max_connections: std::sync::atomic::AtomicUsize,
@@ -312,9 +315,24 @@ impl Inner {
         }
     }
 
+    /// How many of its connections, `most` at the highest, a torrent is to
+    /// close because there are more than a lowered limit allows. What one
+    /// torrent is told to close no other is told as well.
+    pub(crate) fn excess(&self, most: usize) -> usize {
+        let mut owed = self.owed.lock().expect("permit lock");
+        if *owed > 0 {
+            *owed -= self.slots.forget_permits(*owed);
+        }
+        let closing = self.closing.load(Ordering::Relaxed).min(*owed);
+        let take = (*owed - closing).min(most);
+        self.closing.store(closing + take, Ordering::Relaxed);
+        take
+    }
+
     /// Changes the limit on peer connections for all torrents together.
-    /// Connections there are beyond a lower limit stay until they end;
-    /// none is made until there are fewer than the limit.
+    /// Of the connections there are beyond a lower limit, the torrents
+    /// close as many when they next look, within ten seconds; none is
+    /// made until there are fewer than the limit.
     fn set_max_connections(&self, limit: usize) {
         let limit = limit.clamp(1, Semaphore::MAX_PERMITS);
         let mut owed = self.owed.lock().expect("permit lock");
@@ -521,6 +539,7 @@ impl Session {
             encryption: (settings.encryption as u8).into(),
             slots: Arc::new(Semaphore::new(settings.max_connections.clamp(1, Semaphore::MAX_PERMITS))),
             owed: Mutex::new(0),
+            closing: std::sync::atomic::AtomicUsize::new(0),
             checks: Arc::new(Semaphore::new(CHECKS_AT_ONCE)),
             max_connections: settings.max_connections.clamp(1, Semaphore::MAX_PERMITS).into(),
             starved: Mutex::new(None),
@@ -604,8 +623,9 @@ impl Session {
     }
 
     /// Changes the limit on peer connections for all torrents together.
-    /// Connections beyond a lower limit are not closed: they stay until
-    /// they end, and none is made until there are fewer than the limit.
+    /// Connections beyond a lower limit are closed within ten seconds,
+    /// those first from which nothing is awaited and nothing came for
+    /// longest.
     pub fn set_max_connections(&self, limit: usize) {
         self.inner.set_max_connections(limit);
     }

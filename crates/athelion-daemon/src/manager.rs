@@ -2907,18 +2907,27 @@ fn renames(dir: &Path, moves: &[(PathBuf, PathBuf)]) -> std::io::Result<Vec<(Pat
 /// Renames files below `dir`, making the directories they go to and
 /// removing those left empty. Nothing is replaced, and a failure is undone.
 fn rename_files(dir: &Path, moves: &[(PathBuf, PathBuf)]) -> std::io::Result<()> {
+    // Given its new name by a link, which never replaces a file that is
+    // there; where the file system has no links, by renaming.
+    rename_files_by(dir, moves, |source, target| match source.link(target) {
+        Ok(()) => source.remove_file(),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Err(error),
+        Err(_) => source.rename(target),
+    })
+}
+
+/// [`rename_files`], with what gives one file its new name passed in.
+fn rename_files_by(
+    dir: &Path,
+    moves: &[(PathBuf, PathBuf)],
+    mut step: impl FnMut(&storage::Entry, &storage::Entry) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let there = renames(dir, moves)?;
     let mut done: Vec<(storage::Entry, storage::Entry)> = Vec::new();
     let outcome = (|| {
         for (old, new) in &there {
             let (source, target) = (storage::Entry::find(dir, old, false)?, storage::Entry::find(dir, new, true)?);
-            // Given its new name by a link, which never replaces a file
-            // that is there; where the file system has no links, by renaming.
-            match source.link(&target) {
-                Ok(()) => source.remove_file()?,
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return Err(error),
-                Err(_) => source.rename(&target)?,
-            }
+            step(&source, &target)?;
             done.push((source, target));
         }
         Ok(())
@@ -3188,6 +3197,45 @@ mod tests {
         let left: Vec<_> = std::fs::read_dir(to.join("t")).unwrap().map(|entry| entry.unwrap().file_name()).collect();
         assert_eq!(left, ["notes"]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A renaming that fails part of the way is undone: the files that
+    /// had their new names have their old ones again, and the directories
+    /// made for them are gone.
+    #[test]
+    fn undoes_a_renaming_that_fails_part_of_the_way() {
+        let dir = scratch("rename-undone");
+        let put = |path: &str, content: &[u8]| {
+            std::fs::create_dir_all(dir.join(path).parent().unwrap()).unwrap();
+            std::fs::write(dir.join(path), content).unwrap();
+        };
+        put("t/a", b"one");
+        put("t/.athelion-skipped/b", b"two");
+        put("t/c", b"three");
+        let moves: Vec<(PathBuf, PathBuf)> =
+            [("t/a", "new/deep/a"), ("t/b", "new/deep/b"), ("t/c", "new/other/c")].map(|(old, new)| (old.into(), new.into())).into();
+        // The first two are given their new names as always; the third
+        // fails as a full or failing disk would have it.
+        let mut steps = 0;
+        let failed = rename_files_by(&dir, &moves, |source, target| {
+            steps += 1;
+            if steps == 3 {
+                assert!(dir.join("new/deep/a").is_file() && !dir.join("t/a").exists(), "the first two were renamed");
+                assert!(!dir.join("t/.athelion-skipped/b").exists());
+                return Err(std::io::Error::other("no room"));
+            }
+            source.link(target)?;
+            source.remove_file()
+        });
+        assert_eq!(failed.unwrap_err().to_string(), "no room");
+        assert_eq!(steps, 3);
+        assert_eq!(std::fs::read(dir.join("t/a")).unwrap(), b"one");
+        assert_eq!(std::fs::read(dir.join("t/.athelion-skipped/b")).unwrap(), b"two");
+        assert_eq!(std::fs::read(dir.join("t/c")).unwrap(), b"three");
+        assert!(!dir.join("new").exists(), "the directories made for them are gone");
+        let files = |below: &str| std::fs::read_dir(dir.join(below)).unwrap().count();
+        assert_eq!((files(""), files("t")), (1, 3), "and nothing else is left");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Renaming takes a file from wherever it is, in its place or out of

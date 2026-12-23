@@ -6,6 +6,14 @@ Changes that are not released yet are collected under "Unreleased".
 
 ## Unreleased
 
+## 0.5.3
+
+### Changed
+
+- A limit on connections that is lowered while the daemon runs closes
+  the connections beyond it within ten seconds, those first of which
+  nothing is asked. Before, they stayed until they ended by themselves.
+
 ## 0.5.2
 
 ### Fixed

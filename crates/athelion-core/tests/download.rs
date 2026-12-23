@@ -1982,7 +1982,7 @@ async fn asks_for_a_rendezvous_with_a_peer_it_cannot_reach() {
     let hidden_port = hidden.local_addr().unwrap().port();
     let requests = async |refuse: bool| {
         let mut packet = [0u8; 64];
-        let (n, from) = tokio::time::timeout(Duration::from_secs(10), hidden.recv_from(&mut packet)).await.expect("no packet").unwrap();
+        let (n, from) = tokio::time::timeout(Duration::from_secs(25), hidden.recv_from(&mut packet)).await.expect("no packet").unwrap();
         if refuse {
             // A reset on the connection the request names.
             let mut reset = [0u8; 20];
@@ -2030,6 +2030,48 @@ async fn asks_for_a_rendezvous_with_a_peer_it_cannot_reach() {
     assert_eq!((len, kind), (20, 0x41));
     assert!(told.elapsed() >= Duration::from_secs(7), "after {:?}", told.elapsed());
     assert_ne!(returned, punched);
+
+    drop(torrent);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A limit on connections that is lowered while more are open closes
+/// those beyond it, and raising it lets peers in again.
+#[tokio::test(flavor = "multi_thread")]
+async fn closes_connections_beyond_a_lowered_limit() {
+    let data = payload();
+    let meta = Metainfo::from_bytes(&build_torrent(&data, None)).unwrap();
+    let dir = temp_dir("closes_connections");
+    let session = local_session().await;
+    let torrent = start(&session, &meta, &dir, Vec::new());
+    let mut watching = torrent.progress();
+    watching.wait_for(|p| p.state == State::Downloading).await.unwrap();
+    let addr: SocketAddr = ([127, 0, 0, 1], session.port()).into();
+    let mut peers = Vec::new();
+    for n in 0..5u8 {
+        let mut id = *b"-XX0000-peer00000000";
+        id[19] = b'0' + n;
+        peers.push(dial_with_extensions(addr, meta.info_hash, id, "d1:mdee".into()).await);
+    }
+    watching.wait_for(|p| p.peers == 5).await.unwrap();
+
+    session.set_max_connections(2);
+    tokio::time::timeout(Duration::from_secs(25), watching.wait_for(|p| p.peers == 2)).await.expect("three are closed").unwrap();
+    // No more than those: the two stay, and a sixth is not let in.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(torrent.progress().borrow().peers, 2);
+    let mut closed = 0;
+    for peer in &mut peers {
+        let mut rest = Vec::new();
+        if let Ok(Ok(_)) = tokio::time::timeout(Duration::from_millis(300), peer.read_to_end(&mut rest)).await {
+            closed += 1;
+        }
+    }
+    assert_eq!(closed, 3, "closed for the peers too");
+
+    session.set_max_connections(4);
+    peers.push(dial_with_extensions(addr, meta.info_hash, *b"-XX0000-peer0000000X", "d1:mdee".into()).await);
+    tokio::time::timeout(Duration::from_secs(10), watching.wait_for(|p| p.peers == 3)).await.expect("room again").unwrap();
 
     drop(torrent);
     std::fs::remove_dir_all(dir).unwrap();

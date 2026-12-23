@@ -2078,8 +2078,25 @@ impl Actor {
         }
     }
 
+    /// Closes connections where the session has more than a lowered
+    /// limit allows: first those nothing is asked of, and of them those
+    /// from which nothing came for longest.
+    fn shed(&mut self) {
+        let excess = self.shared.session.excess(self.peers.len());
+        if excess == 0 {
+            return;
+        }
+        let mut peers: Vec<(bool, Instant, SocketAddr)> = self.peers.iter().map(|(addr, peer)| (!peer.inflight.is_empty(), peer.last_data, *addr)).collect();
+        peers.sort();
+        for (_, _, addr) in peers.into_iter().take(excess) {
+            debug!(%addr, "closing a connection beyond the lowered limit");
+            self.drop_peer(addr);
+        }
+    }
+
     fn on_tick(&mut self) {
         self.return_rendezvous();
+        self.shed();
         let unanswered = |held: &Held| held.since.elapsed() > HELD_PATIENCE || !self.peers.contains_key(&held.asked);
         let unanswered: Vec<u32> = self.held.iter().filter(|(_, held)| unanswered(held)).map(|(index, _)| *index).collect();
         unanswered.into_iter().for_each(|index| self.let_go(index));
