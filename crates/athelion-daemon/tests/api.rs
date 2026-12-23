@@ -549,6 +549,49 @@ async fn a_download_that_receives_nothing_gives_up_its_place() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A peer named for a torrent that is not running is called on when it
+/// starts: the answer said it would be, and nothing else knows of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_peer_named_for_a_paused_torrent_is_called_on_when_it_starts() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("a_peer_named_for_a_paused_torrent-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (place, seed_dir) = (dir.join("downloads"), dir.join("seed"));
+    std::fs::create_dir_all(&place).unwrap();
+    std::fs::create_dir_all(&seed_dir).unwrap();
+    let settings = {
+        let mut it = Settings::default();
+        it.dht = None;
+        it.policy = Policy::default().with_private_addresses(true);
+        it
+    };
+    std::fs::write(seed_dir.join("named.bin"), (0..200_000u32).map(|i| (i % 251) as u8).collect::<Vec<u8>>()).unwrap();
+    let torrent = athelion_core::create::create(&seed_dir.join("named.bin"), &Default::default(), |_| std::ops::ControlFlow::Continue(())).unwrap().bytes;
+    let seed_session = Session::bind("127.0.0.1:0".parse().unwrap(), settings.clone()).await.unwrap();
+    let seed = seed_session.add(Metainfo::from_bytes(&torrent).unwrap(), Options::new(seed_dir)).unwrap();
+    seed.wait_complete().await.unwrap();
+
+    let db = Arc::new(Db::open(&dir.join("state.redb")).unwrap());
+    let session = Session::bind("127.0.0.1:0".parse().unwrap(), settings).await.unwrap();
+    let manager = Manager::load(session, db, Locations { default: place.clone(), allowed: Vec::new(), incomplete: None }).await.unwrap();
+    let id = manager.add(torrent, athelion_daemon::manager::NewTorrent::default()).await.unwrap();
+    manager.pause(&id).await.unwrap();
+    manager.add_peers(&id, vec![([127, 0, 0, 1], seed_session.port()).into()]).unwrap();
+    manager.resume(&id).await.unwrap();
+    let mut state = String::new();
+    for _ in 0..600 {
+        manager.tick().await;
+        state = manager.list()[0].state.to_owned();
+        if state == "seeding" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(state, "seeding", "the peer named while it was paused was not called on");
+    assert_eq!(std::fs::read(place.join("named.bin")).unwrap().len(), 200_000);
+    manager.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A torrent moved to another file system is not checked again: its files
 /// keep their times, which the resume data goes by. Shown by what a check
 /// would find: a file changed behind the daemon's back, size and time

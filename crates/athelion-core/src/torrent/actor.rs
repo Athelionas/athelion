@@ -302,7 +302,8 @@ pub(super) async fn run(
             tokio::select! {
                 result = &mut check => break result.map_err(std::io::Error::other)??,
                 Some(event) = inbox.recv() => {
-                    if matches!(event, Event::SetFiles { .. } | Event::SetTrackers(_)) {
+                    // (Peers named by hand wait for the check as well: nothing else may know of them.)
+                    if matches!(event, Event::SetFiles { .. } | Event::SetTrackers(_) | Event::Named(_)) {
                         deferred.push(event);
                     }
                 }

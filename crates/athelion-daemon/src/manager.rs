@@ -625,6 +625,8 @@ struct Entry {
     record: TorrentRecord,
     /// `None` while paused, or if starting failed.
     handle: Option<Torrent>,
+    /// Peers named while it was not running, for when it is.
+    named: Vec<std::net::SocketAddr>,
     /// Latest known progress; survives pausing.
     last: Progress,
     resume: Option<Vec<u8>>,
@@ -693,6 +695,7 @@ impl Entry {
             magnet: None,
             record,
             handle: None,
+            named: Vec::new(),
             last,
             resume,
             saved_pieces: pieces_done,
@@ -724,6 +727,7 @@ impl Entry {
             magnet: Some(magnet),
             record,
             handle: None,
+            named: Vec::new(),
             last,
             resume: None,
             saved_pieces: 0,
@@ -868,7 +872,12 @@ impl Entry {
         };
         (self.last.error, self.failed_since) = (None, None);
         match started {
-            Ok(handle) => self.handle = Some(handle),
+            Ok(handle) => {
+                if !self.named.is_empty() {
+                    handle.add_peers(std::mem::take(&mut self.named));
+                }
+                self.handle = Some(handle);
+            }
             Err(error) => warn!(name = self.name(), %error, "could not start torrent"),
         }
     }
@@ -2226,16 +2235,23 @@ impl Manager {
         Ok(())
     }
 
-    /// Has a running torrent call on the peers named. They are subject
+    /// Has a torrent call on the peers named: at once if it is running,
+    /// else when it next starts. They are subject
     /// to the same policy on addresses and the same bans as any peer.
     pub fn add_peers(&self, id: &InfoHash, peers: Vec<std::net::SocketAddr>) -> Result<(), Error> {
         if peers.is_empty() || peers.len() > MAX_PEERS_NAMED {
             return Err(Error::BadPeers);
         }
-        let torrents = self.torrents();
-        let entry = torrents.get(id).ok_or(Error::NotFound)?;
-        if let Some(handle) = &entry.handle {
-            handle.add_peers(peers);
+        let mut torrents = self.torrents();
+        let entry = torrents.get_mut(id).ok_or(Error::NotFound)?;
+        match &entry.handle {
+            Some(handle) => handle.add_peers(peers),
+            // Not running (yet): called on when it is. The last named are kept.
+            None => {
+                entry.named.extend(peers);
+                let over = entry.named.len().saturating_sub(MAX_PEERS_NAMED);
+                entry.named.drain(..over);
+            }
         }
         Ok(())
     }

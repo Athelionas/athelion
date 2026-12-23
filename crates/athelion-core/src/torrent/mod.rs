@@ -733,8 +733,8 @@ impl Torrent {
     /// Calls on peers at the addresses given, before those found
     /// otherwise, also for a private torrent and also one that was
     /// disconnected on request a moment ago. The session's policy on
-    /// addresses and its bans hold for them as for any peer. Nothing
-    /// happens while the torrent is still being checked.
+    /// addresses and its bans hold for them as for any peer. While the
+    /// torrent is still being checked they wait for the end of that.
     pub fn add_peers(&self, peers: Vec<SocketAddr>) {
         self.command(Event::Named(peers));
     }

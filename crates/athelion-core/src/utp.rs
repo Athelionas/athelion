@@ -1450,6 +1450,13 @@ mod tests {
         let refused = utp.connect(silent.local_addr().unwrap()).await;
         assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::TimedOut);
         assert!(started.elapsed() < Duration::from_secs(10));
+        // (Forgotten when its task has ended, a moment after the outcome is known.)
+        for _ in 0..500 {
+            if utp.connections.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         assert!(utp.connections.lock().unwrap().is_empty(), "the attempt is forgotten");
         // No socket of that family.
         assert!(utp.connect("[::1]:9".parse().unwrap()).await.is_err());

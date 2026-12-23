@@ -18,6 +18,13 @@ Changes that are not released yet are collected under "Unreleased".
   costs no cipher, which at high rates is what takes the most processor
   time. A peer that insists on the cipher gets it. Not the default.
 
+### Fixed
+
+- A peer named by hand for a torrent that was paused or was still
+  being checked (as one added a moment before is) was accepted and
+  forgotten. It is now called on when the torrent starts, or when the
+  check is over.
+
 ## 0.7.3
 
 ### Added
