@@ -4,3 +4,6 @@
 /LIMITATIONS.md
 *.swp
 /harness/out/
+/web/test-results/
+/web/playwright-report/
+/web/test-shots/

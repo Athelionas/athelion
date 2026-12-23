@@ -1129,10 +1129,11 @@
       grid-template-rows: auto minmax(0, 1fr);
     }
 
+    /* Two rows: the mark and the tools, then the filters, which scroll sideways. */
     nav {
-      flex-direction: row;
+      flex-flow: row wrap;
       align-items: center;
-      gap: 0.5rem;
+      gap: 0.4rem 0.5rem;
       padding: 0.6rem 0.75rem;
       border-right: 0;
       border-bottom: 1px solid var(--line);
@@ -1147,12 +1148,29 @@
       display: none;
     }
 
+    .foot {
+      order: 1;
+      margin: 0 0 0 auto;
+      padding: 0;
+    }
+
     .filters {
       display: flex;
-      flex: 1;
+      flex: 1 1 100%;
+      order: 2;
       min-width: 0;
       overflow-x: auto;
       scrollbar-width: none;
+    }
+
+    nav h2 {
+      order: 2;
+      margin: 0;
+      padding: 0;
+    }
+
+    .filters.labels {
+      flex: 1 1 0;
     }
 
     .filters li {
@@ -1164,19 +1182,21 @@
       height: 32px;
     }
 
-    .foot {
-      margin: 0 0 0 auto;
-      padding: 0;
-    }
-
+    /* The search on a row of its own; the rates and the button below it. */
     .top {
       flex-wrap: wrap;
+      gap: 0.6rem;
       padding: 0.75rem;
     }
 
+    .search {
+      flex: 1 1 100%;
+      max-width: none;
+    }
+
     .rates {
-      order: 3;
-      width: 100%;
+      flex: 1;
+      justify-content: flex-start;
       margin: 0;
     }
 
