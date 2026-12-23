@@ -811,6 +811,26 @@ async fn encrypts_connections_and_can_insist_on_it() {
     let closed = tokio::time::timeout(Duration::from_secs(5), plain.read_to_end(&mut answer)).await;
     assert!(matches!(closed, Ok(Ok(0)) | Ok(Err(_))), "{closed:?}");
 
+    // The mode can change while the session runs: allowed for a moment, a
+    // plain connection is answered; required again, it is not.
+    let greets = async || {
+        let mut plain = TcpStream::connect(seed_addr).await.unwrap();
+        plain.write_all(&hello.to_bytes()).await.unwrap();
+        let mut answer = [0u8; 68];
+        matches!(tokio::time::timeout(Duration::from_secs(5), plain.read_exact(&mut answer)).await, Ok(Ok(_)))
+    };
+    seed_session.set_encryption(Encryption::Allow);
+    assert!(greets().await, "a plain connection is taken once that is allowed");
+    seed_session.set_encryption(Encryption::Require);
+    assert!(!greets().await, "and refused again once it is not");
+    // The peer of that moment is gone before the rest looks at who is connected.
+    for _ in 0..100 {
+        if seed.peers().await.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
     // A session that does not start encrypted connections gets nowhere.
     let allow_session = session_with(Encryption::Allow).await;
     let allow_dir = temp_dir("encrypts-allow");
@@ -1943,7 +1963,8 @@ async fn arranges_a_rendezvous_between_two_of_its_peers() {
 
 /// A peer named by another cannot be reached. The one that named it is
 /// asked to bring us together, and when it says so we connect over uTP.
-/// When another peer asked for us, we only open the way for it.
+/// When another peer asked for us, we open the way for it, and connect
+/// ourselves if it does not come.
 #[tokio::test(flavor = "multi_thread")]
 async fn asks_for_a_rendezvous_with_a_peer_it_cannot_reach() {
     let data = payload();
@@ -1995,11 +2016,20 @@ async fn asks_for_a_rendezvous_with_a_peer_it_cannot_reach() {
     let again = tokio::time::timeout(Duration::from_millis(500), next_extended(&mut relay, 7)).await;
     assert!(again.is_err(), "{again:?}");
 
-    // Told to connect without having asked, we send only what opens the
-    // way through a router: an acknowledgement on no connection.
+    // Told to connect without having asked, we first send only what
+    // opens the way through a router: acknowledgements on no connection.
     wire::write_message(&mut relay, &Message::Extended { id: 3, payload: holepunch(1, hidden_port, 0) }).await.unwrap();
-    let (len, kind, _) = requests(false).await;
-    assert_eq!((len, kind), (20, 0x21));
+    let told = std::time::Instant::now();
+    for _ in 0..3 {
+        let (len, kind, _) = requests(false).await;
+        assert_eq!((len, kind), (20, 0x21));
+    }
+    // The peer that asked has its time to connect. It does not come, so
+    // the connection is tried from this side, over uTP alone.
+    let (len, kind, returned) = requests(true).await;
+    assert_eq!((len, kind), (20, 0x41));
+    assert!(told.elapsed() >= Duration::from_secs(7), "after {:?}", told.elapsed());
+    assert_ne!(returned, punched);
 
     drop(torrent);
     std::fs::remove_dir_all(dir).unwrap();

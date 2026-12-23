@@ -102,6 +102,10 @@ pub struct Peers {
     /// Do not tell peers and trackers which client this is.
     #[serde(default)]
     pub anonymous: bool,
+    /// The network interfaces local discovery uses, by name; empty for
+    /// the one the default route goes through.
+    #[serde(default)]
+    pub local_discovery_interfaces: Vec<String>,
     /// Obfuscation of peer connections: `allow` accepts it, `prefer`
     /// also tries it first on outgoing connections, `require` refuses
     /// everything else.
@@ -126,6 +130,7 @@ impl Default for Peers {
             listen: ([0, 0, 0, 0], 6881).into(),
             also_listen: None,
             anonymous: false,
+            local_discovery_interfaces: Vec::new(),
             encryption: Encryption::default(),
             utp: true,
             utp_first: false,
@@ -249,6 +254,9 @@ mod tests {
         assert_eq!(config.peers.also_listen, None);
         let two: Config = toml::from_str("state_dir = '/a'\ndownload_dir = '/b'\n[peers]\nlisten = '192.0.2.10:6881'\nalso_listen = '2001:db8::10'").unwrap();
         assert_eq!(two.peers.also_listen, Some("2001:db8::10".parse().unwrap()));
+        assert!(two.peers.local_discovery_interfaces.is_empty());
+        let named: Config = toml::from_str("state_dir = '/a'\ndownload_dir = '/b'\n[peers]\nlocal_discovery_interfaces = ['lan0']").unwrap();
+        assert_eq!(named.peers.local_discovery_interfaces, ["lan0"]);
         assert!(config.dht.enabled && !config.dht.bootstrap.is_empty());
 
         let text = "state_dir = '/a'\ndownload_dir = '/b'\n[dht]\nenabled = false";

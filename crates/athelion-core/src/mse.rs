@@ -183,7 +183,7 @@ async fn open(addr: SocketAddr, utp: Option<&Arc<Utp>>, only_utp: bool) -> io::R
     };
     let Some(utp) = utp else { return over_tcp.await };
     let over_utp = async { Ok::<_, io::Error>(Transport::Utp(utp.connect(addr).await?)) };
-    match utp.first {
+    match utp.first.load(std::sync::atomic::Ordering::Relaxed) {
         false => staggered(over_tcp, over_utp).await,
         true => staggered(over_utp, over_tcp).await,
     }

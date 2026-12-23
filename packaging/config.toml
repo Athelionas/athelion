@@ -98,6 +98,13 @@ max_connections = 500
 # can make it try a connection to any address there. Private torrents
 # never use it.
 local_discovery = false
+# The network interfaces local discovery announces and listens on, by
+# name. Left out, the system chooses: the interface of the default route,
+# which on a host with several (a router, a host with a VPN) is rarely
+# the local network. With interfaces named, nothing is announced on any
+# other. A name that is not there leaves local discovery off, with a
+# warning in the log.
+#local_discovery_interfaces = ["lan0"]
 # Ask the router of the local network to pass the port above on from its
 # public address (NAT-PMP, or UPnP where the router speaks only that),
 # instead of forwarding it by hand. This opens

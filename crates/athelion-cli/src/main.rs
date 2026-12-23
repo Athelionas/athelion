@@ -105,7 +105,7 @@ fn main() -> ExitCode {
             eprintln!("                       | seed-ratio <id> <ratio | none | default> | seed-time <id> <minutes | none | default>");
             eprintln!("                       | seed-limits [<ratio | none> <minutes | none>] | alt [on | off | <down> <up>]");
             eprintln!("                       | seed-idle <minutes without sending | none> | seed-action <stop | remove | remove-with-data>");
-            eprintln!("                       | queue [<downloads at once> | none]");
+            eprintln!("                       | queue [<downloads at once> | none] | queue-stalled <minutes without data | none>");
             eprintln!("                       | alt schedule [add] <HH:MM> <HH:MM> [<days>] | alt schedule off");
             eprintln!("                       | export <id> [<file>]");
             eprintln!("                       | bans | ban <address | range> | unban <address | range>");

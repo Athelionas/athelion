@@ -194,7 +194,7 @@ pub(crate) struct Utp {
     v4: Option<Arc<UdpSocket>>,
     v6: Option<Arc<UdpSocket>>,
     /// Whether connections are tried over uTP before TCP.
-    pub(crate) first: bool,
+    pub(crate) first: std::sync::atomic::AtomicBool,
     /// Says which addresses get no answer at all, once the session has set it.
     pub(crate) refused: OnceLock<Box<dyn Fn(IpAddr) -> bool + Send + Sync>>,
     /// Connections by the peer's address and the identifier it sends to.
@@ -219,7 +219,7 @@ impl Utp {
     /// Connections peers open arrive on the receiver returned.
     pub(crate) fn new(v4: Option<Arc<UdpSocket>>, v6: Option<Arc<UdpSocket>>, first: bool) -> (Arc<Self>, mpsc::Receiver<(Stream, SocketAddr)>) {
         let (accepted, incoming) = mpsc::channel(64);
-        (Arc::new(Utp { v4, v6, first, refused: OnceLock::new(), connections: Mutex::new(HashMap::new()), accepted }), incoming)
+        (Arc::new(Utp { v4, v6, first: first.into(), refused: OnceLock::new(), connections: Mutex::new(HashMap::new()), accepted }), incoming)
     }
 
     /// Reads a socket that nothing else reads. Where the DHT reads it,

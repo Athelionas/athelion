@@ -366,6 +366,12 @@ pub struct Limits {
     /// in the order they were added. Zero means any number.
     #[serde(default)]
     pub max_downloads: u32,
+    /// A download that has received nothing for this many minutes on end
+    /// keeps running but no longer takes one of those places, so that the
+    /// next in line starts; it takes its place again when data comes.
+    /// Zero means never: a download without peers keeps its place.
+    #[serde(default)]
+    pub queue_stalled_minutes: u32,
 }
 
 /// What is done with a torrent that has seeded enough.
@@ -615,6 +621,9 @@ struct Entry {
     rate_up: u64,
     /// Seconds on end it has seeded without sending anything.
     quiet_secs: u64,
+    /// Seconds on end for which the torrent has been downloading and has
+    /// received nothing.
+    stalled_secs: u64,
     /// Its rates over the last half hour that it ran.
     rates: Series,
     /// Whether it was seen with data still to fetch since the daemon
@@ -683,6 +692,7 @@ impl Entry {
             rate_down: 0,
             rate_up: 0,
             quiet_secs: 0,
+            stalled_secs: 0,
             rates: Series::new(TORRENT_HISTORY_STEP, TORRENT_HISTORY_READINGS),
             was_incomplete: false,
             moving: false,
@@ -726,6 +736,7 @@ impl Entry {
             rate_down: 0,
             rate_up: 0,
             quiet_secs: 0,
+            stalled_secs: 0,
             rates: Series::new(TORRENT_HISTORY_STEP, TORRENT_HISTORY_READINGS),
             was_incomplete: false,
             moving: false,
@@ -881,7 +892,7 @@ impl Entry {
         let Some(handle) = &self.handle else {
             (self.rate_down, self.rate_up) = (0, 0);
             // Not seeding, so not seeding in vain either.
-            self.quiet_secs = 0;
+            (self.quiet_secs, self.stalled_secs) = (0, 0);
             // Neither paused nor running: starting it failed.
             if !self.record.paused && !self.moving && !self.restarting && !self.queued {
                 self.failed_since.get_or_insert_with(Instant::now);
@@ -896,6 +907,7 @@ impl Entry {
             State::Error => drop(self.failed_since.get_or_insert_with(Instant::now)),
             _ => self.failed_since = None,
         }
+        self.stalled_secs = if self.last.state == State::Downloading && self.rate_down == 0 { self.stalled_secs + 1 } else { 0 };
         match self.last.state {
             State::Seeding => {
                 self.record.seeded_secs += 1;
@@ -927,6 +939,13 @@ impl Entry {
             return Some(file);
         }
         None
+    }
+
+    /// Whether the torrent runs and has received nothing for so long that
+    /// it gives up its place among the downloads allowed at once; never
+    /// with `minutes` at zero.
+    fn stalled(&self, minutes: u32) -> bool {
+        minutes > 0 && self.handle.is_some() && self.stalled_secs >= u64::from(minutes) * 60
     }
 
     /// Whether the torrent takes one of the places for downloads: it runs
@@ -987,6 +1006,8 @@ pub struct Manager {
     seed_limits: Mutex<SeedLimits>,
     /// How many torrents may download at once; zero means any number.
     max_downloads: AtomicU32,
+    /// See [`Limits::queue_stalled_minutes`].
+    stalled_minutes: AtomicU32,
     rates: Mutex<Rates>,
     /// Never held across an await, nor while `torrents` is held.
     history: Mutex<History>,
@@ -1061,7 +1082,8 @@ impl Manager {
         // Those beyond the number of downloads allowed at once wait; the
         // others start.
         let max_downloads = blocking(&db, |db| db.max_downloads()).await?;
-        let wait = waiting(&torrents, max_downloads);
+        let stalled_minutes = blocking(&db, |db| db.queue_stalled_minutes()).await?;
+        let wait = waiting(&torrents, max_downloads, stalled_minutes);
         for (id, entry) in torrents.iter_mut().filter(|(_, entry)| entry.queued) {
             if !wait.contains(id) {
                 entry.start(&session);
@@ -1073,6 +1095,7 @@ impl Manager {
             locations,
             seed_limits: Mutex::new(seed_limits),
             max_downloads: AtomicU32::new(max_downloads),
+            stalled_minutes: AtomicU32::new(stalled_minutes),
             rates: Mutex::new(rates),
             labels: Mutex::new(labels),
             on_complete: std::sync::OnceLock::new(),
@@ -1765,6 +1788,18 @@ impl Manager {
         })
     }
 
+    /// Changes how connections are made from now on, while the session
+    /// runs: how they are obfuscated, how many there may be for all
+    /// torrents together, and, where uTP is spoken, whether it is tried
+    /// before TCP. Connections there are stay as they are.
+    pub fn set_connections(&self, encryption: athelion_core::mse::Encryption, max_connections: usize, utp_first: Option<bool>) {
+        self.session.set_encryption(encryption);
+        self.session.set_max_connections(max_connections);
+        if let Some(first) = utp_first {
+            self.session.set_utp_first(first);
+        }
+    }
+
     /// The addresses whose connections are refused.
     pub fn bans(&self) -> Vec<BanView> {
         let view = |ban: athelion_core::session::Ban| BanView {
@@ -2215,6 +2250,7 @@ impl Manager {
                 peer_limit_up: self.session.peer_rate_limits().1,
                 alternative: rates.alternative.clone(),
                 max_downloads: self.max_downloads.load(Ordering::Relaxed),
+                queue_stalled_minutes: self.stalled_minutes.load(Ordering::Relaxed),
             },
             alternative_active: rates.active,
             time_zone: time_zone(),
@@ -2255,8 +2291,11 @@ impl Manager {
         *self.seed_limits.lock().expect("seed limits lock") = seeding;
         let max_downloads = limits.max_downloads.min(MAX_DOWNLOADS);
         self.max_downloads.store(max_downloads, Ordering::Relaxed);
+        let stalled_minutes = limits.queue_stalled_minutes.min(MAX_SEED_MINUTES);
+        self.stalled_minutes.store(stalled_minutes, Ordering::Relaxed);
         Ok(blocking(&self.db, move |db| {
             db.set_max_downloads(max_downloads)?;
+            db.set_queue_stalled_minutes(stalled_minutes)?;
             db.set_rate_limits(down, up)?;
             db.set_peer_rate_limits(per_peer.0, per_peer.1)?;
             db.set_alternative_limits(&alternative)?;
@@ -2454,7 +2493,7 @@ impl Manager {
         let limit = self.max_downloads.load(Ordering::Relaxed);
         let hold: Vec<InfoHash> = {
             let mut torrents = self.torrents();
-            let wait = waiting(&torrents, limit);
+            let wait = waiting(&torrents, limit, self.stalled_minutes.load(Ordering::Relaxed));
             let mut hold = Vec::new();
             for (id, entry) in torrents.iter_mut() {
                 match (wait.contains(id), entry.queued) {
@@ -2665,11 +2704,13 @@ impl Manager {
 /// The torrents that wait for their turn when at most `limit` may download
 /// at once: all but the first `limit` in their order. None
 /// when the limit is zero.
-fn waiting(torrents: &BTreeMap<InfoHash, Entry>, limit: u32) -> HashSet<InfoHash> {
+fn waiting(torrents: &BTreeMap<InfoHash, Entry>, limit: u32, stalled_minutes: u32) -> HashSet<InfoHash> {
     if limit == 0 {
         return HashSet::new();
     }
-    queue_order(torrents).into_iter().skip(limit as usize).collect()
+    // One that runs and gets nothing does not hold up the next in line.
+    let counted = queue_order(torrents).into_iter().filter(|id| !torrents[id].stalled(stalled_minutes));
+    counted.skip(limit as usize).collect()
 }
 
 /// The torrents that download or wait to, in the order in which they take

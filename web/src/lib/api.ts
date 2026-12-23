@@ -214,6 +214,8 @@ export interface Limits {
   alternative: AlternativeLimits;
   /** How many torrents may download at once, the others waiting their turn; zero means any number. */
   max_downloads: number;
+  /** Minutes without receiving anything after which a download gives up its place to the next; zero means never. */
+  queue_stalled_minutes: number;
 }
 
 /** Other rate limits, in use when switched on or at the scheduled times. */

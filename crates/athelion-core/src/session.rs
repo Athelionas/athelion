@@ -75,6 +75,11 @@ pub struct Settings {
     /// there can then see which torrents this one takes part in. Private
     /// torrents never use it.
     pub local_discovery: bool,
+    /// The network interfaces local discovery announces and listens on, by
+    /// name. Empty leaves it to the system, which takes the interface of
+    /// the default route: on a host with several, such as a router, that
+    /// is rarely the local network.
+    pub local_discovery_interfaces: Vec<String>,
     /// Asks the router for a public port that leads to this host
     /// (NAT-PMP, and UPnP where that gets no answer), and keeps asking. See [`PortMapping`].
     pub port_mapping: Option<PortMapping>,
@@ -129,6 +134,7 @@ impl Default for Settings {
             policy: tracker::Policy::default(),
             dht: None,
             local_discovery: false,
+            local_discovery_interfaces: Vec::new(),
             port_mapping: None,
             limit_down: 0,
             limit_up: 0,
@@ -167,12 +173,17 @@ pub(crate) struct Inner {
     pub(crate) up: RateLimiter,
     /// The limits each peer connection has for itself, `(down, up)`.
     pub(crate) per_peer: (AtomicU64, AtomicU64),
-    pub(crate) encryption: Encryption,
+    /// The obfuscation of peer connections, as a number (see
+    /// [`Inner::encryption`]): it can change while the session runs.
+    encryption: std::sync::atomic::AtomicU8,
     /// One permit per peer connection, across all torrents.
-    pub(crate) slots: Arc<Semaphore>,
+    slots: Arc<Semaphore>,
+    /// Permits that are to go since the limit was lowered, and are held
+    /// by connections for now.
+    owed: Mutex<usize>,
     /// Turns for checking a torrent's data in full: a few at a time.
     pub(crate) checks: Arc<Semaphore>,
-    max_connections: usize,
+    max_connections: std::sync::atomic::AtomicUsize,
     /// When a torrent with less than its share of the connections last
     /// found none free.
     starved: Mutex<Option<Instant>>,
@@ -274,7 +285,50 @@ impl Inner {
     /// without: an equal part of the session's limit.
     pub(crate) fn share(&self) -> usize {
         let torrents = self.torrents.lock().expect("registry lock").len().max(1);
-        (self.max_connections / torrents).max(MIN_SHARE)
+        (self.max_connections.load(Ordering::Relaxed) / torrents).max(MIN_SHARE)
+    }
+
+    /// How peer connections are obfuscated at present.
+    pub(crate) fn encryption(&self) -> Encryption {
+        match self.encryption.load(Ordering::Relaxed) {
+            0 => Encryption::Allow,
+            1 => Encryption::Prefer,
+            _ => Encryption::Require,
+        }
+    }
+
+    /// The permit for one more peer connection, if the limit leaves one.
+    pub(crate) fn slot(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        self.settle();
+        self.slots.clone().try_acquire_owned().ok()
+    }
+
+    /// Takes away permits that a lowered limit left to take and that
+    /// connections have given back since.
+    fn settle(&self) {
+        let mut owed = self.owed.lock().expect("permit lock");
+        if *owed > 0 {
+            *owed -= self.slots.forget_permits(*owed);
+        }
+    }
+
+    /// Changes the limit on peer connections for all torrents together.
+    /// Connections there are beyond a lower limit stay until they end;
+    /// none is made until there are fewer than the limit.
+    fn set_max_connections(&self, limit: usize) {
+        let limit = limit.clamp(1, Semaphore::MAX_PERMITS);
+        let mut owed = self.owed.lock().expect("permit lock");
+        let before = self.max_connections.swap(limit, Ordering::Relaxed);
+        if limit >= before {
+            // What was still to be taken away is kept after all.
+            let more = limit - before;
+            let kept = more.min(*owed);
+            *owed -= kept;
+            self.slots.add_permits(more - kept);
+        } else {
+            *owed += before - limit;
+            *owed -= self.slots.forget_permits(*owed);
+        }
     }
 
     /// A torrent with less than its share found no connection free.
@@ -285,6 +339,7 @@ impl Inner {
     /// Whether every connection is taken and a torrent with less than its
     /// share asked for one of late: those with more then give some up.
     pub(crate) fn contended(&self) -> bool {
+        self.settle();
         self.slots.available_permits() == 0 && self.starved.lock().expect("starved lock").is_some_and(|at| at.elapsed() < STARVED_FOR)
     }
 
@@ -426,7 +481,7 @@ impl Session {
         };
         // Local discovery is an extra: without it the session still works.
         let lsd = match settings.local_discovery {
-            true => match Lsd::start(port).await {
+            true => match Lsd::start(port, &settings.local_discovery_interfaces).await {
                 Ok((lsd, task)) => {
                     tasks.push(task);
                     Some(lsd)
@@ -463,10 +518,11 @@ impl Session {
             down: RateLimiter::new(settings.limit_down),
             up: RateLimiter::new(settings.limit_up),
             per_peer: (AtomicU64::new(settings.peer_limit_down), AtomicU64::new(settings.peer_limit_up)),
-            encryption: settings.encryption,
+            encryption: (settings.encryption as u8).into(),
             slots: Arc::new(Semaphore::new(settings.max_connections.clamp(1, Semaphore::MAX_PERMITS))),
+            owed: Mutex::new(0),
             checks: Arc::new(Semaphore::new(CHECKS_AT_ONCE)),
-            max_connections: settings.max_connections.max(1),
+            max_connections: settings.max_connections.clamp(1, Semaphore::MAX_PERMITS).into(),
             starved: Mutex::new(None),
             offenders: Mutex::new(
                 settings.banned.iter().take(MAX_OFFENDERS).map(|ip| (ip.to_canonical(), Offender { permanent: true, ..Offender::default() })).collect(),
@@ -534,6 +590,42 @@ impl Session {
     pub fn set_peer_rate_limits(&self, down: u64, up: u64) {
         self.inner.per_peer.0.store(down, Ordering::Relaxed);
         self.inner.per_peer.1.store(up, Ordering::Relaxed);
+    }
+
+    /// Changes how peer connections are obfuscated, for the connections
+    /// made and accepted from now on; those there are stay as they are.
+    pub fn set_encryption(&self, encryption: Encryption) {
+        self.inner.encryption.store(encryption as u8, Ordering::Relaxed);
+    }
+
+    /// How peer connections are obfuscated at present.
+    pub fn encryption(&self) -> Encryption {
+        self.inner.encryption()
+    }
+
+    /// Changes the limit on peer connections for all torrents together.
+    /// Connections beyond a lower limit are not closed: they stay until
+    /// they end, and none is made until there are fewer than the limit.
+    pub fn set_max_connections(&self, limit: usize) {
+        self.inner.set_max_connections(limit);
+    }
+
+    /// The limit on peer connections for all torrents together.
+    pub fn max_connections(&self) -> usize {
+        self.inner.max_connections.load(Ordering::Relaxed)
+    }
+
+    /// Changes whether outgoing connections try uTP before TCP. Says
+    /// whether that could be done: not where the session runs without uTP,
+    /// which is decided when it starts.
+    pub fn set_utp_first(&self, first: bool) -> bool {
+        match &self.inner.utp {
+            Some(utp) => {
+                utp.first.store(first, Ordering::Relaxed);
+                true
+            }
+            None => false,
+        }
     }
 
     /// The current limits for a single peer as `(down, up)`.
@@ -755,7 +847,7 @@ async fn route_incoming(stream: impl Into<Transport>, addr: SocketAddr, inner: &
     if inner.is_banned(&addr.ip()) {
         return;
     }
-    let Ok(slot) = inner.slots.clone().try_acquire_owned() else {
+    let Some(slot) = inner.slot() else {
         // Which torrent the peer wants is not known yet; one that is only
         // connected to, as when seeding, claims its part this way.
         inner.note_starved();
@@ -763,7 +855,7 @@ async fn route_incoming(stream: impl Into<Transport>, addr: SocketAddr, inner: &
         return;
     };
     let served = || inner.torrents.lock().expect("registry lock").keys().copied().collect();
-    let Ok(Ok((mut link, negotiated))) = timeout(HANDSHAKE_TIMEOUT, mse::accept(stream, inner.encryption, served)).await else {
+    let Ok(Ok((mut link, negotiated))) = timeout(HANDSHAKE_TIMEOUT, mse::accept(stream, inner.encryption(), served)).await else {
         return;
     };
     let mut bytes = [0u8; HANDSHAKE_LEN];
@@ -790,6 +882,62 @@ async fn route_incoming(stream: impl Into<Transport>, addr: SocketAddr, inner: &
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The limit on connections changes while the session runs: raised,
+    /// more are let in at once; lowered, those there are stay and none is
+    /// made until there are fewer than the limit.
+    #[tokio::test]
+    async fn changes_the_connection_limit_while_it_runs() {
+        let settings = Settings { max_connections: 3, dht: None, ..Settings::default() };
+        let session = Session::bind("127.0.0.1:0".parse().unwrap(), settings).await.unwrap();
+        let inner = &session.inner;
+        let mut held: Vec<_> = (0..3).map(|_| inner.slot().expect("a connection within the limit")).collect();
+        assert!(inner.slot().is_none());
+        session.set_max_connections(5);
+        assert_eq!((session.max_connections(), inner.share()), (5, MIN_SHARE.max(5)));
+        held.extend((0..2).map(|_| inner.slot().expect("room since the limit was raised")));
+        assert!(inner.slot().is_none());
+
+        // Five are held and two allowed: three have to end before one is made.
+        session.set_max_connections(2);
+        for left in [4, 3, 2] {
+            held.pop();
+            assert!(inner.slot().is_none(), "with {left} left");
+        }
+        held.pop();
+        held.push(inner.slot().expect("one below the limit"));
+        assert!(inner.slot().is_none());
+
+        // Lowered and raised again before any ended: only the difference is owed.
+        session.set_max_connections(4);
+        held.extend((0..2).map(|_| inner.slot().unwrap()));
+        session.set_max_connections(1);
+        session.set_max_connections(3);
+        held.pop();
+        assert!(inner.slot().is_none(), "three are held and three allowed");
+        held.pop();
+        assert!(inner.slot().is_some());
+        // Zero is no limit to set: one connection is the least.
+        session.set_max_connections(0);
+        assert_eq!(session.max_connections(), 1);
+    }
+
+    #[tokio::test]
+    async fn changes_how_connections_are_made_while_it_runs() {
+        let session = Session::bind("127.0.0.1:0".parse().unwrap(), Settings { dht: None, ..Settings::default() }).await.unwrap();
+        assert_eq!(session.encryption(), Encryption::Prefer);
+        for mode in [Encryption::Require, Encryption::Allow, Encryption::Prefer] {
+            session.set_encryption(mode);
+            assert_eq!((session.encryption(), session.inner.encryption()), (mode, mode));
+        }
+        // uTP first or second can be chosen where the session speaks uTP.
+        let utp = session.inner.utp.as_ref().expect("uTP by default");
+        assert!(!utp.first.load(Ordering::Relaxed));
+        assert!(session.set_utp_first(true) && utp.first.load(Ordering::Relaxed));
+        let without = Settings { utp: UtpMode::Off, dht: None, ..Settings::default() };
+        let without = Session::bind("127.0.0.1:0".parse().unwrap(), without).await.unwrap();
+        assert!(!without.set_utp_first(true), "uTP itself is not started while the session runs");
+    }
 
     #[tokio::test]
     async fn keeps_its_name_to_itself_when_told_to() {

@@ -20,6 +20,7 @@
   let seedIdleHours = $state<number | null>(null);
   let seedAction = $state<'stop' | 'remove' | 'remove_with_data'>('stop');
   let maxDownloads = $state<number | null>(null);
+  let stalledMinutes = $state<number | null>(null);
   let loaded = $state(false);
   let limitProblem = $state('');
   // Other rate limits for certain times, with the times as HH:MM.
@@ -96,7 +97,7 @@
     newLabel = '';
   }
 
-  // The network side: read once by the daemon, so a change makes it start anew.
+  // The network side: most of it is read once by the daemon, so a change makes it start anew.
   let network = $state<Network | null>(null);
   let networkFile = $state<Network | null>(null);
   let networkChosen = $state(false);
@@ -204,6 +205,7 @@
         seedIdleHours = limits.seed_idle_minutes ? Math.round((limits.seed_idle_minutes / 60) * 100) / 100 : null;
         seedAction = limits.seed_action;
         maxDownloads = limits.max_downloads || null;
+        stalledMinutes = limits.queue_stalled_minutes || null;
         const other = limits.alternative;
         [altDown, altUp, altEnabled, altScheduled] = [kib(other.limit_down), kib(other.limit_up), other.enabled, other.scheduled];
         // A schedule that was never set up starts with every day chosen.
@@ -281,6 +283,10 @@
       limitProblem = 'The number of downloads at once is a whole number, or empty for any number.';
       return;
     }
+    if (stalledMinutes !== null && (!Number.isInteger(stalledMinutes) || stalledMinutes < 0 || stalledMinutes > 5270400)) {
+      limitProblem = 'The minutes without data are a whole number, or empty for never.';
+      return;
+    }
     limitProblem = '';
     const limits = {
       limit_down: (down ?? 0) * KIB,
@@ -292,6 +298,7 @@
       seed_idle_minutes: Math.round((seedIdleHours ?? 0) * 60),
       seed_action: seedAction,
       max_downloads: maxDownloads ?? 0,
+      queue_stalled_minutes: stalledMinutes ?? 0,
       alternative: {
         limit_down: (altDown ?? 0) * KIB,
         limit_up: (altUp ?? 0) * KIB,
@@ -457,6 +464,13 @@
           <span class="field">
             <input type="number" min="0" step="1" inputmode="numeric" placeholder="Any number" disabled={!loaded} bind:value={maxDownloads} />
             <span class="mono">torrents</span>
+          </span>
+        </label>
+        <label title="A download that receives nothing for this long keeps running, but the next in line starts beside it. It has its place back when data comes.">
+          <span>Give up a place after</span>
+          <span class="field">
+            <input type="number" min="0" step="1" inputmode="numeric" placeholder="Never" disabled={!loaded} bind:value={stalledMinutes} />
+            <span class="mono">min without data</span>
           </span>
         </label>
       </div>
@@ -663,8 +677,9 @@
       {#if networkProblem}<p class="hint problem">{networkProblem}</p>{/if}
       <div class="row">
         <p class="hint">
-          Saving a change makes the daemon start anew; transfers pause for a few seconds. Private torrents never use the
-          DHT or local discovery.
+          A change of the encryption, the number of connections or the order of uTP and TCP holds for connections made
+          from then on. Any other change makes the daemon start anew; transfers pause for a few seconds. Private torrents
+          never use the DHT or local discovery.
           {#if networkChosen && networkFile}
             These go before the configuration file{differs.length
               ? `, which has encryption ${ENCRYPTION[networkFile.encryption]}, ${TRANSPORT[transport(networkFile)]}, ${networkFile.max_connections} connections, port ${networkFile.port}, DHT ${networkFile.dht ? 'on' : 'off'}`

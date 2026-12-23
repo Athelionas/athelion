@@ -78,6 +78,7 @@ const DHT_NODES: &str = "dht_nodes";
 const RATE_LIMITS: &str = "rate_limits";
 const SEED_LIMITS: &str = "seed_limits";
 const MAX_DOWNLOADS: &str = "max_downloads";
+const STALLED_MINUTES: &str = "queue_stalled_minutes";
 const NETWORK: &str = "network";
 const ALTERNATIVE_LIMITS: &str = "alternative_limits";
 const PEER_LIMITS: &str = "peer_limits";
@@ -516,6 +517,21 @@ impl Db {
         Ok(())
     }
 
+    /// After how many minutes without receiving anything a download no
+    /// longer takes a place among those allowed at once; zero means never.
+    pub fn queue_stalled_minutes(&self) -> Result<u32> {
+        let tx = self.0.begin_read()?;
+        let stored = tx.open_table(SETTINGS)?.get(STALLED_MINUTES)?.map(|v| v.value().to_owned());
+        Ok(stored.and_then(|text| text.parse().ok()).unwrap_or(0))
+    }
+
+    pub fn set_queue_stalled_minutes(&self, minutes: u32) -> Result<()> {
+        let tx = self.0.begin_write()?;
+        tx.open_table(SETTINGS)?.insert(STALLED_MINUTES, minutes.to_string().as_str())?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// The rate limits for a single peer, `(down, up)`; zero means none.
     pub fn peer_rate_limits(&self) -> Result<(u64, u64)> {
         let tx = self.0.begin_read()?;
@@ -855,6 +871,9 @@ mod tests {
         assert_eq!(db.max_downloads().unwrap(), 0);
         db.set_max_downloads(3).unwrap();
         assert_eq!(db.max_downloads().unwrap(), 3);
+        assert_eq!(db.queue_stalled_minutes().unwrap(), 0);
+        db.set_queue_stalled_minutes(10).unwrap();
+        assert_eq!(db.queue_stalled_minutes().unwrap(), 10);
 
         assert!(db.banned().unwrap().is_empty());
         db.set_banned(&["192.0.2.7".parse().unwrap(), "2001:db8::7".parse().unwrap()], &["198.51.100.0/24".into()]).unwrap();

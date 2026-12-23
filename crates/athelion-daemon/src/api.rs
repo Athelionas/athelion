@@ -71,8 +71,9 @@ pub struct AppState {
 pub struct NetworkControl {
     /// As the configuration file has them.
     pub file: Network,
-    /// As this process runs with them.
-    pub running: Network,
+    /// As this process runs with them. Some are taken while it runs and
+    /// change here; the others change only when it starts anew.
+    pub running: Arc<std::sync::Mutex<Network>>,
     /// The address peers connect to, whose port the settings can change.
     pub listen: std::net::IpAddr,
     /// Woken when the daemon is to start anew with what is stored.
@@ -1111,7 +1112,7 @@ async fn network(State(state): State<AppState>) -> Response {
     match spawn_blocking(move || db.network()).await.expect("database task panicked") {
         Ok(chosen) => {
             let settings = chosen.unwrap_or(control.file);
-            Json(json!({ "settings": settings, "file": control.file, "chosen": chosen.is_some(), "restarting": settings != control.running })).into_response()
+            Json(json!({ "settings": settings, "file": control.file, "chosen": chosen.is_some(), "restarting": settings != *control.running.lock().expect("network lock") })).into_response()
         }
         Err(error) => internal("could not read the network settings", error),
     }
@@ -1127,8 +1128,9 @@ async fn set_network(State(state): State<AppState>, Json(wanted): Json<Network>)
     // with it, and must be able to.
     let Some(control) = state.network.clone() else { return failure(StatusCode::NOT_FOUND, "not available") };
     let mut wanted = wanted;
-    wanted.port = wanted.port.or(control.running.port);
-    if let (Some(port), true) = (wanted.port, wanted.port != control.running.port) {
+    let running = *control.running.lock().expect("network lock");
+    wanted.port = wanted.port.or(running.port);
+    if let (Some(port), true) = (wanted.port, wanted.port != running.port) {
         if port < crate::config::MIN_PORT {
             return failure(StatusCode::BAD_REQUEST, "port must be between 1024 and 65535");
         }
@@ -1152,7 +1154,25 @@ async fn store_network(state: AppState, wanted: Option<Network>) -> Response {
     if let Err(error) = spawn_blocking(move || db.set_network(wanted.as_ref())).await.expect("database task panicked") {
         return internal("could not store the network settings", error);
     }
-    let restarting = wanted.unwrap_or(control.file) != control.running;
+    let wanted = wanted.unwrap_or(control.file);
+    let restarting = {
+        let mut running = control.running.lock().expect("network lock");
+        // What only shapes the connections made from now on is taken at
+        // once, unless the daemon has to start anew for the rest anyway:
+        // the obfuscation, the number of connections, and whether uTP
+        // comes first where uTP runs (or is of no account, where not).
+        let mut taken = *running;
+        (taken.encryption, taken.max_connections) = (wanted.encryption, wanted.max_connections);
+        if wanted.utp == running.utp {
+            taken.utp_first = wanted.utp_first;
+        }
+        if taken == wanted && wanted != *running {
+            state.manager.set_connections(wanted.encryption.into(), wanted.max_connections, wanted.utp.then_some(wanted.utp_first));
+            info!("network settings changed through the API; taken without starting anew");
+            *running = wanted;
+        }
+        wanted != *running
+    };
     if restarting {
         info!("network settings changed through the API; starting anew with them");
         tokio::spawn(async move {

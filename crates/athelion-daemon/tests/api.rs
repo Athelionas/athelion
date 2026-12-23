@@ -47,7 +47,8 @@ impl Daemon {
         // The tests reach the API from loopback, which stands in for a reverse proxy.
         let restart = Arc::new(tokio::sync::Notify::new());
         let network = athelion_daemon::config::Config::load_str("state_dir = '/a'\ndownload_dir = '/b'").unwrap().network();
-        let control = api::NetworkControl { file: network, running: network, listen: [127, 0, 0, 1].into(), restart: restart.clone() };
+        let control =
+            api::NetworkControl { file: network, running: Arc::new(std::sync::Mutex::new(network)), listen: [127, 0, 0, 1].into(), restart: restart.clone() };
         let state = AppState::new(manager, db.clone(), false).with_trusted_proxies(vec![[127, 0, 0, 1].into()]).with_network(control);
         let app = api::router(state).into_make_service_with_connect_info::<SocketAddr>();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -285,6 +286,77 @@ async fn finds_renamed_files_again_at_the_start() {
     assert_eq!(detail.summary.state, "seeding", "{:?}", detail.summary.error);
     assert_eq!(detail.files[0].path, PathBuf::from("kept/greeting.txt"));
     assert!(!downloads.join("hello").exists(), "nothing was made under the torrent's own name");
+}
+
+/// With the time set for it, a download that receives nothing gives up
+/// its place to the next in line, keeps running, and takes the place back
+/// when data comes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_download_that_receives_nothing_gives_up_its_place() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("a_download_that_receives_nothing-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (place, seed_dir) = (dir.join("downloads"), dir.join("seed"));
+    std::fs::create_dir_all(&place).unwrap();
+    std::fs::create_dir_all(&seed_dir).unwrap();
+    let settings = Settings { dht: None, policy: Policy { allow_private_addresses: true }, ..Settings::default() };
+    // Two megabytes that a separate session seeds, and five bytes nobody has.
+    std::fs::write(seed_dir.join("large.bin"), (0..2_000_000u32).map(|i| (i % 251) as u8).collect::<Vec<u8>>()).unwrap();
+    let large = athelion_core::create::create(&seed_dir.join("large.bin"), &Default::default(), |_, _| {}).unwrap();
+    let seed_session = Session::bind("127.0.0.1:0".parse().unwrap(), settings.clone()).await.unwrap();
+    let mut seed = seed_session.add(Metainfo::from_bytes(&large).unwrap(), Options { download_dir: seed_dir, ..Options::default() }).unwrap();
+    seed.wait_complete().await.unwrap();
+    let mut small = b"d4:infod6:lengthi5e4:name5:hello12:piece lengthi16384e6:pieces20:".to_vec();
+    small.extend_from_slice(&[0xaa, 0xf4, 0xc6, 0x1d, 0xdc, 0xc5, 0xe8, 0xa2, 0xda, 0xbe, 0xde, 0x0f, 0x3b, 0x48, 0x2c, 0xd9, 0xae, 0xa9, 0x43, 0x4d]);
+    small.extend_from_slice(b"ee");
+
+    let db = Arc::new(Db::open(&dir.join("state.redb")).unwrap());
+    let session = Session::bind("127.0.0.1:0".parse().unwrap(), settings).await.unwrap();
+    let manager = Manager::load(session, db.clone(), Locations { default: place, allowed: Vec::new(), incomplete: None }).await.unwrap();
+    // The states of the two, after so many of the manager's seconds.
+    async fn states(manager: &Manager, ids: &[String], seconds: usize, want: &[&str]) {
+        let mut seen = Vec::new();
+        for round in 0..seconds + 100 {
+            manager.tick().await;
+            let list = manager.list();
+            seen = ids.iter().map(|id| list.iter().find(|t| &t.id == id).unwrap().state.to_owned()).collect::<Vec<_>>();
+            if round >= seconds && seen == want {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(if round < seconds { 1 } else { 50 })).await;
+        }
+        panic!("the states are {seen:?}, not {want:?}");
+    }
+    let mut limits = manager.limits().limits;
+    assert_eq!(limits.queue_stalled_minutes, 0);
+    (limits.max_downloads, limits.limit_down) = (1, 60_000);
+    manager.set_limits(limits.clone()).await.unwrap();
+    let first = manager.add(large, athelion_daemon::manager::NewTorrent::default()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    let second = manager.add(small, athelion_daemon::manager::NewTorrent::default()).await.unwrap();
+    let ids = [auth::hex(&first), auth::hex(&second)];
+
+    // Without the setting, a download without peers keeps its place for good.
+    states(&manager, &ids, 150, &["downloading", "queued"]).await;
+    // With it, the next starts after that time, and the first keeps running.
+    limits.queue_stalled_minutes = 1;
+    manager.set_limits(limits.clone()).await.unwrap();
+    assert_eq!(db.queue_stalled_minutes().unwrap(), 1);
+    states(&manager, &ids, 0, &["downloading", "downloading"]).await;
+    // Switched off again, the later one waits again.
+    limits.queue_stalled_minutes = 0;
+    manager.set_limits(limits.clone()).await.unwrap();
+    states(&manager, &ids, 0, &["downloading", "queued"]).await;
+    limits.queue_stalled_minutes = 1;
+    manager.set_limits(limits.clone()).await.unwrap();
+    states(&manager, &ids, 0, &["downloading", "downloading"]).await;
+
+    // Data comes for the first: it has its place again, and the other waits.
+    manager.add_peers(&first, vec![([127, 0, 0, 1], seed_session.port()).into()]).unwrap();
+    states(&manager, &ids, 0, &["downloading", "queued"]).await;
+    let list = manager.list();
+    assert!(list.iter().find(|t| t.id == ids[0]).unwrap().bytes_done > 0, "the first is receiving");
+    manager.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A torrent moved to another file system is not checked again: its files
@@ -671,8 +743,36 @@ async fn changes_network_settings_through_the_api() {
     assert_eq!(same, serde_json::json!({ "restarting": false }));
     assert!(daemon.json("/settings/network", cookie).await["chosen"].as_bool().unwrap());
 
-    // A change is stored, and the daemon asked to start anew with it.
+    // What only shapes the connections made from now on is taken while
+    // the daemon runs: it is not asked to start anew, and a peer that
+    // does not obfuscate is answered before and no longer after.
+    assert_eq!(daemon.send(Method::POST, "/torrents", cookie, TORRENT.to_vec()).await.status(), StatusCode::CREATED);
+    let peer_port = daemon.json("/status", cookie).await["peer_port"].as_u64().unwrap() as u16;
+    let info_hash = Metainfo::from_bytes(TORRENT).unwrap().info_hash;
+    let greeted = async || {
+        let mut plain = tokio::net::TcpStream::connect(("127.0.0.1", peer_port)).await.unwrap();
+        let mut hello = b"\x13BitTorrent protocol".to_vec();
+        hello.extend([0u8; 8]);
+        hello.extend(info_hash);
+        hello.extend(b"-XX0000-plainpeer000");
+        plain.write_all(&hello).await.unwrap();
+        let mut answer = [0u8; 68];
+        matches!(tokio::time::timeout(Duration::from_secs(5), plain.read_exact(&mut answer)).await, Ok(Ok(_)))
+    };
+    daemon.wait_for_state(cookie, "downloading").await;
+    assert!(greeted().await, "a plain connection is answered while that is allowed");
     wanted["encryption"] = "require".into();
+    wanted["max_connections"] = 600.into();
+    wanted["utp_first"] = true.into();
+    let taken: serde_json::Value = serde_json::from_slice(&put(wanted.clone()).await.bytes().await.unwrap()).unwrap();
+    assert_eq!(taken, serde_json::json!({ "restarting": false }));
+    assert!(!asked().await, "the daemon was asked to start anew for what it can take as it runs");
+    let shown = daemon.json("/settings/network", cookie).await;
+    assert_eq!(shown, serde_json::json!({ "settings": wanted, "file": file, "chosen": true, "restarting": false }));
+    assert!(!greeted().await, "a plain connection is no longer answered");
+
+    // A change of the rest is stored, and the daemon asked to start anew with it.
+    wanted["encryption"] = "allow".into();
     wanted["dht"] = false.into();
     let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     wanted["port"] = free.into();
@@ -1027,7 +1127,7 @@ async fn selects_files_limits_rates_and_lists_peers() {
     let settings = |down: u64| {
         serde_json::json!({
             "limit_down": down, "limit_up": 0, "seed_ratio_percent": 0, "seed_minutes": 0, "seed_idle_minutes": 0, "seed_action": "stop",
-            "peer_limit_down": 0, "peer_limit_up": 0, "alternative": no_alternative, "max_downloads": 0, "alternative_active": false,
+            "peer_limit_down": 0, "peer_limit_up": 0, "alternative": no_alternative, "max_downloads": 0, "queue_stalled_minutes": 0, "alternative_active": false,
             "effective_limit_down": down, "effective_limit_up": 0, "time_zone": zone,
         })
     };

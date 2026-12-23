@@ -129,6 +129,10 @@ const MAX_HELD_PIECES: usize = 4;
 const HELD_PATIENCE: Duration = Duration::from_secs(20);
 /// How long the answer to a rendezvous request is waited for.
 const RENDEZVOUS_PATIENCE: Duration = Duration::from_secs(30);
+/// How long a peer that asked for a rendezvous with us is given to
+/// connect before we try it from our side: its three requests take seven
+/// seconds.
+const RENDEZVOUS_RETURN: Duration = Duration::from_secs(8);
 const DHT_INTERVAL: Duration = Duration::from_secs(15 * 60);
 const DHT_RETRY_INTERVAL: Duration = Duration::from_secs(2 * 60);
 
@@ -963,6 +967,8 @@ struct Actor {
     introduced: HashMap<SocketAddr, SocketAddr>,
     /// Addresses a rendezvous was asked for, and when.
     awaiting: HashMap<SocketAddr, Instant>,
+    /// Peers that asked for a rendezvous with us, and when we were told.
+    returning: HashMap<SocketAddr, Instant>,
     /// Seeds let go when the selected files were complete.
     seeds: Vec<SocketAddr>,
     /// Where peers that had everything can be reached: while this torrent
@@ -1111,6 +1117,7 @@ async fn run(
         prefer_obfuscation: HashSet::new(),
         introduced: HashMap::new(),
         awaiting: HashMap::new(),
+        returning: HashMap::new(),
         seeds: Vec::new(),
         full: HashSet::new(),
         suspects: HashMap::new(),
@@ -1899,16 +1906,20 @@ impl Actor {
                         if since.elapsed() >= RENDEZVOUS_PATIENCE || self.complete() || self.live.len() >= MAX_PEERS {
                             return;
                         }
-                        let Ok(slot) = self.shared.session.slots.clone().try_acquire_owned() else { return };
+                        let Some(slot) = self.shared.session.slot() else { return };
                         self.live.insert(target);
                         let origin = Origin::Outgoing { obfuscated: false, punched: true, other: self.others.remove(&target) };
                         self.tasks.spawn(peer_task(target, origin, slot, self.shared.clone(), self.events.clone()));
                     }
                     // The other peer asked and will connect: what it sends
                     // is let through the router by sending to it first.
+                    // Should its connection not come, ours is tried.
                     None => {
                         if let Some(utp) = &self.shared.session.utp {
                             utp.open_path(target);
+                            if self.returning.len() < MAX_OUTGOING {
+                                self.returning.insert(target, Instant::now());
+                            }
                         }
                     }
                 }
@@ -1972,7 +1983,7 @@ impl Actor {
             {
                 continue;
             }
-            let Ok(slot) = self.shared.session.slots.clone().try_acquire_owned() else { break };
+            let Some(slot) = self.shared.session.slot() else { break };
             self.local_tried.insert(addr, now);
             self.live.insert(addr);
             self.tasks.spawn(peer_task(addr, Origin::Outgoing { obfuscated: false, punched: false, other }, slot, self.shared.clone(), self.events.clone()));
@@ -2011,7 +2022,7 @@ impl Actor {
             if self.live.len() >= share && self.shared.session.contended() {
                 break;
             }
-            let Ok(slot) = self.shared.session.slots.clone().try_acquire_owned() else {
+            let Some(slot) = self.shared.session.slot() else {
                 if self.live.len() < share {
                     self.shared.session.note_starved();
                 }
@@ -2026,7 +2037,28 @@ impl Actor {
         }
     }
 
+    /// Connects to the peers that asked for a rendezvous with us and did
+    /// not get through in their time. Their router lets through what
+    /// comes from our address since they sent to it; where ours gave what
+    /// we sent another port than the one they tried, theirs may still take
+    /// our request when it did not take us for the one they had tried.
+    fn return_rendezvous(&mut self) {
+        let due: Vec<SocketAddr> = self.returning.iter().filter(|(_, since)| since.elapsed() >= RENDEZVOUS_RETURN).map(|(addr, _)| *addr).collect();
+        for target in due {
+            self.returning.remove(&target);
+            if self.live.contains(&target) || self.live.len() >= MAX_PEERS || !self.shared.session.may_connect(&target) {
+                continue;
+            }
+            let Some(slot) = self.shared.session.slot() else { continue };
+            debug!(%target, "the peer that asked for a rendezvous did not connect; trying from this side");
+            self.live.insert(target);
+            let origin = Origin::Outgoing { obfuscated: false, punched: true, other: self.others.remove(&target) };
+            self.tasks.spawn(peer_task(target, origin, slot, self.shared.clone(), self.events.clone()));
+        }
+    }
+
     fn on_tick(&mut self) {
+        self.return_rendezvous();
         let unanswered = |held: &Held| held.since.elapsed() > HELD_PATIENCE || !self.peers.contains_key(&held.asked);
         let unanswered: Vec<u32> = self.held.iter().filter(|(_, held)| unanswered(held)).map(|(index, _)| *index).collect();
         unanswered.into_iter().for_each(|index| self.let_go(index));
@@ -3004,7 +3036,7 @@ async fn peer_session(addr: SocketAddr, origin: Origin, shared: &Arc<Shared>, ev
             (kept.link, kept.peer_id, true, kept.fast)
         }
         Origin::Outgoing { obfuscated, punched, .. } => {
-            let mode = outgoing_mode(shared.session.encryption, obfuscated);
+            let mode = outgoing_mode(shared.session.encryption(), obfuscated);
             let utp = shared.session.utp.as_ref();
             let mut only_utp = punched;
             let (stream, bytes) = loop {
@@ -3257,7 +3289,7 @@ async fn announce_loop(
             downloaded: shared.downloaded.load(Ordering::Relaxed),
             left: shared.left.load(Ordering::Relaxed),
             event,
-            require_encryption: shared.session.encryption == mse::Encryption::Require,
+            require_encryption: shared.session.encryption() == mse::Encryption::Require,
         };
         if event == tracker::Event::Stopped {
             if let Some(url) = reachable {

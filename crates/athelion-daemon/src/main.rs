@@ -197,6 +197,7 @@ async fn run(config_path: &Path) -> Result<(), AnyError> {
         reserve_space: config.reserve_space,
         anonymous: config.peers.anonymous,
         local_discovery: config.peers.local_discovery,
+        local_discovery_interfaces: config.peers.local_discovery_interfaces.clone(),
         port_mapping: config.peers.port_mapping.then(athelion_core::session::PortMapping::default),
         banned: db.banned()?,
         // A range that no longer parses is left out, not fatal.
@@ -289,7 +290,12 @@ async fn run(config_path: &Path) -> Result<(), AnyError> {
     // Over HTTPS the session cookie is always marked `Secure`.
     let state = AppState::new(manager.clone(), db, config.api.secure_cookies || identity.is_some())
         .with_trusted_proxies(config.api.trusted_proxies.clone())
-        .with_network(api::NetworkControl { file: file_network, running: config.network(), listen: config.peers.listen.ip(), restart: restart.clone() })
+        .with_network(api::NetworkControl {
+            file: file_network,
+            running: Arc::new(std::sync::Mutex::new(config.network())),
+            listen: config.peers.listen.ip(),
+            restart: restart.clone(),
+        })
         .with_hsts(config.api.hsts && identity.is_some());
     if config.api.hsts && identity.is_none() {
         warn!("`hsts` has no effect without a certificate; behind a reverse proxy the proxy sends that header");

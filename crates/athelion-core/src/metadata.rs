@@ -187,7 +187,7 @@ pub(crate) async fn fetch(
     loop {
         while active.len() < MAX_CONNECTIONS && !queue.is_empty() {
             // The session limits connections across all torrents.
-            let Ok(slot) = session.slots.clone().try_acquire_owned() else { break };
+            let Some(slot) = session.slot() else { break };
             let Some(addr) = queue.pop_front() else { break };
             let (session, verified) = (session.clone(), verified.clone());
             active.spawn(async move {
@@ -278,7 +278,7 @@ async fn announce(url: String, info_hash: [u8; 20], session: Arc<SessionInner>, 
             // The torrent says `started` itself once it has its metadata;
             // a tracker must not hear it twice.
             event: tracker::Event::None,
-            require_encryption: session.encryption == mse::Encryption::Require,
+            require_encryption: session.encryption() == mse::Encryption::Require,
         };
         let pause = match session.trackers.announce(&url, &request).await {
             Ok(response) => {
@@ -381,7 +381,7 @@ async fn from_peer(
     let outgoing = matches!(origin, Origin::Outgoing);
     let (mut link, peer_id, fast) = match origin {
         Origin::Outgoing => {
-            let connecting = timeout(CONNECT_TIMEOUT, mse::connect(addr, &info_hash, session.encryption, session.utp.as_ref(), false));
+            let connecting = timeout(CONNECT_TIMEOUT, mse::connect(addr, &info_hash, session.encryption(), session.utp.as_ref(), false));
             let mut stream = Box::new(connecting.await.map_err(|_| wire::Error::Timeout)??);
             stream.writer.write_all(&ours.to_bytes()).await?;
             let mut bytes = [0u8; HANDSHAKE_LEN];

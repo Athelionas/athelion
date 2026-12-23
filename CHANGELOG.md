@@ -6,6 +6,35 @@ Changes that are not released yet are collected under "Unreleased".
 
 ## Unreleased
 
+## 0.5.0
+
+### Changed
+
+- A change of the encryption mode, of the number of connections, or of
+  whether uTP comes before TCP is taken while the daemon runs; it no
+  longer starts anew for these. They hold for connections made from then
+  on. In the library: `Session::set_encryption`,
+  `Session::set_max_connections`, `Session::set_utp_first`.
+- Hole punching (BEP 55): a peer that asked for a rendezvous and did not
+  get through within eight seconds is now connected to from this side as
+  well, over uTP. This is meant for peers behind routers that the one
+  direction alone does not get through; it was not tried against such a
+  router.
+
+### Added
+
+- A download that receives nothing can give up its place among the
+  downloads allowed at once: with "Give up a place after" in the settings
+  of the web UI, `athelion remote queue-stalled <minutes>`, or
+  `queue_stalled_minutes` in `PUT /api/v1/settings`, the next in line
+  starts beside it after that many minutes, and it has its place back
+  when data comes. Off unless set.
+- `[peers] local_discovery_interfaces` in the configuration file names
+  the network interfaces local discovery announces and listens on. On a
+  host with several, such as a router, it otherwise uses the interface of
+  the default route, which is rarely the local network. In the library:
+  `session::Settings::local_discovery_interfaces`.
+
 ## 0.4.0
 
 ### Added

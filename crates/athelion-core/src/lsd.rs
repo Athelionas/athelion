@@ -29,6 +29,10 @@ pub(crate) struct Lsd {
     socket: UdpSocket,
     /// The same over IPv6, where the host has it.
     socket6: Option<UdpSocket>,
+    /// Where interfaces are named: for each, a socket that sends on it
+    /// alone, over IPv4 and, where it can, over IPv6. Empty where the
+    /// interface is left to the system.
+    senders: Vec<(UdpSocket, Option<UdpSocket>)>,
     /// The port peers can reach us on.
     port: u16,
     /// Tells our own announcements from those of others.
@@ -51,29 +55,62 @@ impl Drop for Membership {
 
 impl Lsd {
     /// Joins the multicast group. `port` is where peers can connect to us.
-    pub(crate) async fn start(port: u16) -> std::io::Result<(Arc<Self>, JoinHandle<()>)> {
+    /// With `interfaces` named, on those alone; else on the one the system
+    /// chooses, which is that of the default route. An interface that is
+    /// not there fails the start.
+    pub(crate) async fn start(port: u16, interfaces: &[String]) -> std::io::Result<(Arc<Self>, JoinHandle<()>)> {
         // Other BitTorrent clients on this host listen on the same port.
         let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, Some(socket2::Protocol::UDP))?;
         socket.set_reuse_address(true)?;
         socket.set_nonblocking(true)?;
         socket.bind(&SocketAddr::from((Ipv4Addr::UNSPECIFIED, PORT)).into())?;
+        let mut indices = Vec::new();
+        for name in interfaces {
+            let named = |error: std::io::Error| std::io::Error::new(error.kind(), format!("interface {name}: {error}"));
+            let index = rustix::net::netdevice::name_to_index(&socket, name).map_err(|error| named(error.into()))?;
+            socket.join_multicast_v4_n(&GROUP, &socket2::InterfaceIndexOrAddress::Index(index)).map_err(named)?;
+            indices.push(index);
+        }
+        if !interfaces.is_empty() {
+            // Only what comes in on those: not also what another program
+            // on this host has joined the group for on another interface.
+            socket.set_multicast_all_v4(false)?;
+        }
         let socket = UdpSocket::from_std(socket.into())?;
-        socket.join_multicast_v4(GROUP, Ipv4Addr::UNSPECIFIED)?;
+        if interfaces.is_empty() {
+            socket.join_multicast_v4(GROUP, Ipv4Addr::UNSPECIFIED)?;
+        }
         // Announcements stay on the local network.
         socket.set_multicast_ttl_v4(1)?;
         let cookie = format!("athelion-{:016x}", rand::random::<u64>());
-        // Without a network to send to there is nothing to discover; an
-        // announcement that names no torrent finds that out.
-        socket.send_to(encode(port, &[], &cookie, false).as_bytes(), (GROUP, PORT)).await?;
         // IPv6 is an extra: a host without it still discovers over IPv4.
-        let socket6 = match join_v6() {
+        let socket6 = match join_v6(&indices) {
             Ok(socket) => Some(socket),
             Err(error) => {
                 debug!(%error, "no local discovery over IPv6");
                 None
             }
         };
-        let lsd = Arc::new(Lsd { socket, socket6, port, cookie, torrents: Mutex::new(HashMap::new()) });
+        let mut senders = Vec::new();
+        for name in interfaces {
+            let over_v6 = match (&socket6, sender(name, true)) {
+                (Some(_), Ok(socket)) => Some(socket),
+                _ => None,
+            };
+            senders.push((sender(name, false)?, over_v6));
+        }
+        // Without a network to send to there is nothing to discover; an
+        // announcement that names no torrent finds that out.
+        let probe = encode(port, &[], &cookie, false);
+        match senders.is_empty() {
+            true => drop(socket.send_to(probe.as_bytes(), (GROUP, PORT)).await?),
+            false => {
+                for (sender, _) in &senders {
+                    sender.send_to(probe.as_bytes(), (GROUP, PORT)).await?;
+                }
+            }
+        }
+        let lsd = Arc::new(Lsd { socket, socket6, senders, port, cookie, torrents: Mutex::new(HashMap::new()) });
         let task = tokio::spawn(lsd.clone().receive());
         Ok((lsd, task))
     }
@@ -87,13 +124,16 @@ impl Lsd {
 
     /// Tells the local network that we take part in a torrent.
     pub(crate) async fn announce(&self, info_hash: &[u8; 20]) {
-        let message = encode(self.port, &[*info_hash], &self.cookie, false);
-        if let Err(error) = self.socket.send_to(message.as_bytes(), (GROUP, PORT)).await {
-            debug!(%error, "local discovery announcement failed");
+        let (message, message6) = (encode(self.port, &[*info_hash], &self.cookie, false), encode(self.port, &[*info_hash], &self.cookie, true));
+        // On the interfaces named, or on the one the system chooses.
+        let (chosen, chosen6) = (self.senders.is_empty().then_some(&self.socket), self.socket6.as_ref().filter(|_| self.senders.is_empty()));
+        for socket in self.senders.iter().map(|(socket, _)| socket).chain(chosen) {
+            if let Err(error) = socket.send_to(message.as_bytes(), (GROUP, PORT)).await {
+                debug!(%error, "local discovery announcement failed");
+            }
         }
-        if let Some(socket6) = &self.socket6 {
-            let message = encode(self.port, &[*info_hash], &self.cookie, true);
-            if let Err(error) = socket6.send_to(message.as_bytes(), (GROUP6, PORT)).await {
+        for socket6 in self.senders.iter().filter_map(|(_, socket6)| socket6.as_ref()).chain(chosen6) {
+            if let Err(error) = socket6.send_to(message6.as_bytes(), (GROUP6, PORT)).await {
                 debug!(%error, "local discovery announcement over IPv6 failed");
             }
         }
@@ -135,15 +175,38 @@ impl Lsd {
     }
 }
 
-/// A socket in the IPv6 group, for IPv6 alone.
-fn join_v6() -> std::io::Result<UdpSocket> {
+/// A socket that sends to the group on the interface named and no other.
+fn sender(interface: &str, v6: bool) -> std::io::Result<UdpSocket> {
+    let domain = if v6 { socket2::Domain::IPV6 } else { socket2::Domain::IPV4 };
+    let socket = socket2::Socket::new(domain, socket2::Type::DGRAM, Some(socket2::Protocol::UDP))?;
+    socket.set_nonblocking(true)?;
+    socket.bind_device(Some(interface.as_bytes()))?;
+    // Announcements stay on the local network.
+    match v6 {
+        true => socket.set_multicast_hops_v6(1)?,
+        false => socket.set_multicast_ttl_v4(1)?,
+    }
+    UdpSocket::from_std(socket.into())
+}
+
+/// A socket in the IPv6 group, for IPv6 alone: on the interfaces of the
+/// numbers given, or on the one the system chooses if none is.
+fn join_v6(interfaces: &[u32]) -> std::io::Result<UdpSocket> {
     let socket = socket2::Socket::new(socket2::Domain::IPV6, socket2::Type::DGRAM, Some(socket2::Protocol::UDP))?;
     socket.set_only_v6(true)?;
     socket.set_reuse_address(true)?;
     socket.set_nonblocking(true)?;
     socket.bind(&SocketAddr::from((Ipv6Addr::UNSPECIFIED, PORT)).into())?;
-    // The interface is left to the system, as for IPv4.
-    socket.join_multicast_v6(&GROUP6, 0)?;
+    match interfaces {
+        // The interface is left to the system, as for IPv4.
+        [] => socket.join_multicast_v6(&GROUP6, 0)?,
+        _ => {
+            for index in interfaces {
+                socket.join_multicast_v6(&GROUP6, *index)?;
+            }
+            socket.set_multicast_all_v6(false)?;
+        }
+    }
     socket.set_multicast_hops_v6(1)?;
     UdpSocket::from_std(socket.into())
 }
@@ -249,11 +312,86 @@ mod tests {
 mod network_tests {
     use super::*;
 
+    /// A socket in the IPv4 group on one interface, as another client there has.
+    fn listener(interface: &str) -> UdpSocket {
+        let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, Some(socket2::Protocol::UDP)).unwrap();
+        socket.set_reuse_address(true).unwrap();
+        socket.set_nonblocking(true).unwrap();
+        socket.bind(&SocketAddr::from((Ipv4Addr::UNSPECIFIED, PORT)).into()).unwrap();
+        let index = rustix::net::netdevice::name_to_index(&socket, interface).unwrap();
+        socket.join_multicast_v4_n(&GROUP, &socket2::InterfaceIndexOrAddress::Index(index)).unwrap();
+        // Only what its own group membership brings, not what another socket of this host joined.
+        socket.set_multicast_all_v4(false).unwrap();
+        UdpSocket::from_std(socket.into()).unwrap()
+    }
+
+    async fn hears(socket: &UdpSocket, cookie: &str) -> bool {
+        let mut buf = [0u8; MAX_DATAGRAM];
+        let wanted = async {
+            loop {
+                let (n, _) = socket.recv_from(&mut buf).await.unwrap();
+                if decode(&buf[..n]).is_some_and(|heard| heard.cookie.as_deref() == Some(cookie) && !heard.info_hashes.is_empty()) {
+                    return;
+                }
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_millis(700), wanted).await.is_ok()
+    }
+
+    /// With an interface named, announcements go out on it and are heard
+    /// on it; the loopback interface is one that every host has.
+    #[tokio::test]
+    async fn announces_and_listens_on_a_named_interface() {
+        assert!(Lsd::start(6881, &["no-such-if0".to_owned()]).await.is_err(), "an interface that is not there fails the start");
+        let (lsd, task) = Lsd::start(6881, &["lo".to_owned()]).await.unwrap();
+        let (events, mut heard) = mpsc::channel(4);
+        let _membership = lsd.join([0xab; 20], events);
+        let there = listener("lo");
+        lsd.announce(&[0xab; 20]).await;
+        assert!(hears(&there, &lsd.cookie).await, "the announcement went out on the interface");
+        // Another client on that interface is heard.
+        let other = sender("lo", false).unwrap();
+        other.send_to(encode(51413, &[[0xab; 20]], "another-client", false).as_bytes(), (GROUP, PORT)).await.unwrap();
+        let event = tokio::time::timeout(std::time::Duration::from_secs(3), heard.recv()).await;
+        task.abort();
+        let Ok(Some(Event::LocalPeers(peers))) = event else { panic!("the announcement of another client was not heard") };
+        assert_eq!(peers[0].port(), 51413);
+    }
+
+    /// On a host with several interfaces, only those named are used. Needs
+    /// two interfaces that can do multicast, named in
+    /// `ATHELION_TEST_INTERFACES`, which a network namespace made for the
+    /// purpose gives; without them there is nothing to try.
+    #[tokio::test]
+    async fn keeps_to_the_interfaces_named() {
+        let Ok(names) = std::env::var("ATHELION_TEST_INTERFACES") else {
+            eprintln!("skipped: no two interfaces were named to try this on");
+            return;
+        };
+        let names: Vec<&str> = names.split_whitespace().collect();
+        let [on, off] = names[..] else { panic!("name two interfaces") };
+        let (lsd, task) = Lsd::start(6881, &[on.to_owned()]).await.unwrap();
+        let (events, mut heard) = mpsc::channel(4);
+        let _membership = lsd.join([0xab; 20], events);
+        let (there, elsewhere) = (listener(on), listener(off));
+        lsd.announce(&[0xab; 20]).await;
+        assert!(hears(&there, &lsd.cookie).await, "announced on the interface named");
+        lsd.announce(&[0xab; 20]).await;
+        assert!(!hears(&elsewhere, &lsd.cookie).await, "and not on the other");
+        // What another client says on the other interface is not heard.
+        let message = encode(51413, &[[0xab; 20]], "another-client", false);
+        sender(off, false).unwrap().send_to(message.as_bytes(), (GROUP, PORT)).await.unwrap();
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(700), heard.recv()).await.is_err(), "heard on an interface that was not named");
+        sender(on, false).unwrap().send_to(message.as_bytes(), (GROUP, PORT)).await.unwrap();
+        assert!(matches!(tokio::time::timeout(std::time::Duration::from_secs(3), heard.recv()).await, Ok(Some(Event::LocalPeers(_)))));
+        task.abort();
+    }
+
     /// An announcement sent to the IPv6 group alone reaches a torrent that
     /// takes part. Skipped where the host cannot do IPv6 multicast.
     #[tokio::test]
     async fn hears_announcements_over_ipv6() {
-        let Ok((lsd, task)) = Lsd::start(6881).await else {
+        let Ok((lsd, task)) = Lsd::start(6881, &[]).await else {
             eprintln!("skipped: no network to send multicast on");
             return;
         };

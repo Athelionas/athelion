@@ -91,6 +91,7 @@ pub async fn run(command: &[&str]) -> Outcome<()> {
         ["label-reset", name] => daemon.label_settings(name, LabelChange::Reset).await,
         ["queue"] => daemon.queue(None).await,
         ["queue", torrents] => daemon.queue(Some(torrents)).await,
+        ["queue-stalled", minutes] => daemon.queue_stalled(minutes).await,
         ["seed-limits"] => daemon.seed_limits(None).await,
         ["seed-limits", ratio, minutes] => daemon.seed_limits(Some((ratio, minutes))).await,
         ["seed-idle", minutes] => daemon.seed_idle(minutes).await,
@@ -717,10 +718,30 @@ impl Daemon {
             }
             None => self.json(Method::GET, "/settings", None).await?,
         };
+        Self::print_queue(&settings);
+        Ok(())
+    }
+
+    fn print_queue(settings: &Value) {
         match settings["max_downloads"].as_u64().unwrap_or(0) {
             0 => println!("any number of torrents download at once"),
             torrents => println!("at most {torrents} torrents download at once"),
         }
+        match settings["queue_stalled_minutes"].as_u64().unwrap_or(0) {
+            0 => println!("a download that receives nothing keeps its place"),
+            minutes => println!("a download that receives nothing for {minutes} minutes gives up its place until data comes"),
+        }
+    }
+
+    /// Sets after how many minutes without data a download gives up its
+    /// place among those allowed at once, or never (`none`).
+    async fn queue_stalled(&self, minutes: &str) -> Outcome<()> {
+        let minutes = match minutes {
+            "none" => 0,
+            text => text.parse::<u32>().map_err(|_| "give whole minutes, or `none`")?,
+        };
+        let settings = self.change_settings(|settings| settings["queue_stalled_minutes"] = minutes.into()).await?;
+        Self::print_queue(&settings);
         Ok(())
     }
 
