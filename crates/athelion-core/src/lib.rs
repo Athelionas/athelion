@@ -22,10 +22,12 @@
 //!   steer it: progress, peers, trackers, files, limits, stop.
 //! - [`metainfo::Metainfo`] reads a `.torrent` file, [`magnet::Magnet`] a
 //!   magnet link, and [`create::create`] makes a torrent file of data.
-//! - [`bencode`], [`wire`], [`mse`], [`tracker`] and [`dht`] are the
-//!   protocol's parts, usable on their own.
+//! - [`bencode`], [`wire`], [`tracker`] and [`dht`] are the protocol's
+//!   parts, usable on their own.
 //!
 //! The crate needs a Tokio runtime with its timers and network driver.
+//! It is written for Unix systems: files are placed and opened relative
+//! to directory handles, without following symbolic links.
 //!
 //! ```no_run
 //! use athelion_core::metainfo::Metainfo;
