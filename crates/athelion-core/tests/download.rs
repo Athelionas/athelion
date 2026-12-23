@@ -3544,3 +3544,75 @@ async fn says_why_a_web_seed_fails() {
     assert!(error.contains("404"), "{error}");
     assert_eq!(seeds[0].pieces, 0);
 }
+
+/// Not a test: how fast one session downloads from several others on
+/// this host, to see what more peers and more cores bring. `cargo test
+/// --release -p athelion-core --test download measures -- --ignored
+/// --nocapture`, with `ATHELION_BENCH_SEEDS` (default 4),
+/// `ATHELION_BENCH_MIB` (default 1024) and `ATHELION_BENCH_MODE`
+/// (`allow`, the default, for plain connections, or `require`).
+#[test]
+#[ignore = "a measurement, run by hand"]
+fn measures_a_download_from_several_peers() {
+    // With `ATHELION_BENCH_WORKERS`, on that many threads and not one for each core.
+    let mut runtime = tokio::runtime::Builder::new_multi_thread();
+    if let Some(workers) = std::env::var("ATHELION_BENCH_WORKERS").ok().and_then(|workers| workers.parse().ok()) {
+        runtime.worker_threads(workers);
+    }
+    runtime.enable_all().build().unwrap().block_on(measure_a_download_from_several_peers());
+}
+
+async fn measure_a_download_from_several_peers() {
+    fn ticks() -> f64 {
+        let stat = std::fs::read_to_string("/proc/self/stat").unwrap_or_default();
+        let fields: Vec<&str> = stat.rsplit(')').next().unwrap_or("").split_whitespace().collect();
+        (11..=12).map(|at| fields.get(at).and_then(|field| field.parse::<f64>().ok()).unwrap_or(0.0)).sum::<f64>() / 100.0
+    }
+    let number = |name: &str, otherwise: usize| std::env::var(name).ok().and_then(|value| value.parse().ok()).unwrap_or(otherwise);
+    let (seeds, mib) = (number("ATHELION_BENCH_SEEDS", 4), number("ATHELION_BENCH_MIB", 1024));
+    let mode = if std::env::var("ATHELION_BENCH_MODE").as_deref() == Ok("require") { Encryption::Require } else { Encryption::Allow };
+    let (seed_dir, leech_dir) = (temp_dir("measure-seed"), temp_dir("measure-leech"));
+    std::fs::create_dir_all(&seed_dir).unwrap();
+    {
+        use std::io::Write;
+        let mut file = std::io::BufWriter::new(std::fs::File::create(seed_dir.join("data.bin")).unwrap());
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        for _ in 0..mib * 1024 * 1024 / 8 {
+            state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            file.write_all(&state.to_le_bytes()).unwrap();
+        }
+    }
+    let made = athelion_core::create::create(&seed_dir.join("data.bin"), &Default::default(), |_| std::ops::ControlFlow::Continue(())).unwrap().bytes;
+    let meta = Metainfo::from_bytes(&made).unwrap();
+    let settings = || {
+        let mut it = Settings::default();
+        it.dht = None;
+        it.utp = UtpMode::Off;
+        it.encryption = mode;
+        it.policy = Policy::default().with_private_addresses(true);
+        it
+    };
+    let mut seeding = Vec::new();
+    for _ in 0..seeds {
+        let session = Session::bind("127.0.0.1:0".parse().unwrap(), settings()).await.unwrap();
+        let torrent = session.add(meta.clone(), Options::new(seed_dir.clone())).unwrap();
+        seeding.push((session, torrent));
+    }
+    for (_, torrent) in &mut seeding {
+        torrent.wait_complete().await.unwrap();
+    }
+    let peers: Vec<SocketAddr> = seeding.iter().map(|(session, _)| SocketAddr::from(([127, 0, 0, 1], session.port()))).collect();
+    let session = Session::bind("127.0.0.1:0".parse().unwrap(), settings()).await.unwrap();
+    let (before, started) = (ticks(), std::time::Instant::now());
+    let mut leech = start(&session, &meta, &leech_dir, peers);
+    leech.wait_complete().await.unwrap();
+    let (took, used) = (started.elapsed().as_secs_f64(), ticks() - before);
+    println!(
+        "{mib} MiB from {seeds} peers ({mode:?}), pieces of {} KiB: {took:.2} s, {:.0} MiB/s; {used:.2} s of processor time on both sides, {:.2} cores busy",
+        meta.piece_length / 1024,
+        mib as f64 / took,
+        used / took
+    );
+    let _ = std::fs::remove_dir_all(&seed_dir);
+    let _ = std::fs::remove_dir_all(&leech_dir);
+}
