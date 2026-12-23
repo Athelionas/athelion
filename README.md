@@ -1,14 +1,47 @@
-<p align="center"><img src="assets/logo.svg" width="96" alt="Athelion logo"></p>
+<p align="center"><img src="assets/logo.svg" width="128" alt="Athelion"></p>
 
-# Athelion
+# Athelion: a BitTorrent client for servers
 
-Athelion is a BitTorrent client for servers, written in pure Rust, including
-the protocol engine, with an optional web UI. It downloads and seeds from
-`.torrent` files and magnet links, and finds peers through trackers, the DHT
-and peer exchange. It is under active development: the version is below
-1.0, and [CHANGELOG.md](CHANGELOG.md) says what each release changes.
+A BitTorrent client written from scratch in Rust, the protocol engine
+included, for a machine that is always on: a daemon with an HTTP API, a web
+UI embedded in it, and a command-line tool.
+
+- **The whole protocol in one library.** Torrent files and magnet links;
+  BitTorrent v1, v2 and hybrid torrents; trackers over HTTP(S) and UDP, the
+  DHT over IPv4 and IPv6, peer exchange and local discovery; web seeds;
+  uTP beside TCP; obfuscated connections; port mapping with NAT-PMP and
+  UPnP. `crates/athelion-core` can be built upon by other programs.
+- **Managed from a browser.** Files and priorities, labels and tags,
+  limits for everything, for a label, a torrent or a peer, schedules, the
+  queue, peers and trackers, charts of the rates, the settings and the log.
+- **Or from a terminal and scripts.** `athelion remote` and the API under
+  `/api/v1`, with revocable tokens.
+- **No privileges.** Runs as an unprivileged user in a strict systemd
+  sandbox (`packaging/systemd/athelion.service`); what the daemon may write
+  to and run is set in its configuration file only, never through the API.
+- **Closed by default.** The API listens on loopback, and addresses on
+  private networks that torrents, trackers and peers name are not called.
 
 ![The Athelion web UI](assets/screenshot.png)
+
+## Status
+
+Version 0.1.0, the first release: the version is below 1.0, and
+[CHANGELOG.md](CHANGELOG.md) says what each release changes. The tests of
+the workspace and of the web UI pass on Linux 7.3, and transfers were tried
+in both directions against libtorrent, an independent implementation. Not
+supported: WebSocket trackers and WebRTC peers (WebTorrent), proxies,
+renaming of a torrent's files, RSS feeds and search plug-ins.
+
+## Requirements
+
+- Linux on x86-64 (the releases), or 64-bit ARM when built from source;
+  glibc.
+- Rust to build; the releases are built and tested with 1.100, which
+  `rust-toolchain.toml` pins for rustup. Node.js and pnpm to build the web
+  UI, at build time only.
+- For the best connectivity, a port that peers can reach from outside
+  (TCP and UDP); see [packaging/README.md](packaging/README.md).
 
 ## Layout
 
@@ -121,42 +154,163 @@ certificate to trust when the daemon's is not publicly trusted.
 
 ## Installing
 
-Each release on the repository's releases page has an Arch Linux package
-and an archive of the programs for other x86-64 distributions with glibc,
-with their checksums. They are built from the release's tag by the
-repository's release workflow and carry a signed attestation of that:
+The releases page of the repository offers an Arch Linux package, and for
+other x86-64 distributions with glibc an archive of the programs with the
+unit, the settings file and the installation notes:
 
 ```sh
-gh attestation verify athelion-0.1.0-1-x86_64.pkg.tar.zst --repo <owner>/<repository>
-sudo pacman -U athelion-0.1.0-1-x86_64.pkg.tar.zst
+gh attestation verify athelion-0.1.0-1-x86_64.pkg.tar.zst --repo Athelionas/athelion
+pacman -U athelion-0.1.0-1-x86_64.pkg.tar.zst
 ```
 
-To build the package from a checkout instead (the commit that is checked
-out; uncommitted changes are not packaged):
+These files are built from the tag by the repository's release workflow
+(`.github/workflows/release.yml`) and signed with a GitHub artifact
+attestation: a Sigstore signature that names the commit and the workflow
+run that produced the file, made with an identity that exists only for that
+run, so there is no signing key that could be lost or stolen. `gh
+attestation verify` (GitHub CLI) checks it; `SHA256SUMS` alone detects a
+damaged download, not a replaced file. The signature says where a file was
+built, not that it is fit for a purpose: a downloaded binary remains a
+third-party component, and it rests on GitHub's build service and the
+public Sigstore service. Where that does not suffice, build from the
+source.
+
+`packaging/arch` builds a package from the commit that is checked out
+(uncommitted changes are not packaged):
 
 ```sh
-cd packaging/arch && makepkg --syncdeps --clean
+cd packaging/arch
+makepkg --syncdeps --clean       # runs the tests
+pacman -U athelion-*.pkg.tar.zst
 ```
 
-The package installs the binaries, a hardened systemd unit and a dedicated
-system user. See [packaging/README.md](packaging/README.md) for the first
-start, remote access and file locations.
-
-## Development
+A release is built from its tag, with the release's own version number:
 
 ```sh
+git clone --branch v0.1.0 https://github.com/Athelionas/athelion.git
+cd athelion
+packaging/aur.sh https://github.com/Athelionas/athelion.git
+cd packaging/aur
+makepkg --syncdeps --clean
+pacman -U athelion-*.pkg.tar.zst
+```
+
+The package installs `/usr/bin/athelion` and `/usr/bin/athelion-daemon`,
+`athelion.service`, a dedicated system user, the settings file
+`/etc/athelion/config.toml` and the documentation under
+`/usr/share/doc/athelion`. As installed, no password is set and the service
+is not enabled. See [packaging/README.md](packaging/README.md) for the
+first start, remote access, the firewall and file locations.
+
+* The build uses the distribution's `rust` package, or rustup with the
+  toolchain pinned in `rust-toolchain.toml`. It downloads the crates of
+  `Cargo.lock` and the packages of `web/pnpm-lock.yaml` while preparing,
+  and then builds and tests without network access.
+* The binaries contain no path of the build host. The package's
+  `.BUILDINFO` records the build directory and the packager as makepkg
+  always does; set `BUILDDIR` and `PACKAGER` in `makepkg.conf` if that
+  matters.
+* An upgrade does not touch a running daemon; restart the service to run
+  the new version. `/etc/athelion/config.toml` is kept.
+* The package is not signed. Install it only from a build you made or whose
+  origin you can verify.
+
+## Security and privacy
+
+- **Sign-in.** One account. The password is stored as an Argon2id hash;
+  repeated failures are slowed down per address. A session ends after an
+  hour without use and after a day at most, or after 30 and 90 days when
+  it was asked to be kept. API tokens are stored as hashes and can be
+  revoked one by one.
+- **Transport.** Without a certificate the API speaks plain HTTP and
+  listens on loopback only; it serves HTTPS with a certificate of its own
+  (TLS 1.2 and 1.3) or behind a reverse proxy. Do not expose the plain
+  port beyond the host.
+- **What the API cannot change.** Directories the daemon may write to, the
+  addresses it listens on, TLS, the proxies it trusts and the program run
+  on completion are set in the configuration file only: a session or a
+  token does not widen the daemon's reach on the file system or the
+  network.
+- **No calls into the own network.** Trackers, web seeds, the torrent file
+  a magnet link names and peers on private, loopback and link-local
+  addresses are refused unless the configuration allows them, so that a
+  torrent cannot make the host call services on its own network.
+- **Names from outside are never paths.** File names of a torrent are
+  checked when it is read and resolved below the download directory,
+  without following symbolic links out of it.
+- **Least privilege.** The systemd unit runs the daemon as its own user
+  with no capabilities, a read-only file system but its state directory,
+  a system call filter and no access to devices or home directories.
+- **Personal data.** The addresses of peers are personal data under the
+  GDPR. They are held in memory while a torrent runs and shown to whoever
+  is signed in; addresses banned by hand and the last lines of the log
+  (in memory only) are the only ones kept beyond that. The journal of the
+  host receives what the daemon logs.
+- **What others see.** BitTorrent is not anonymous: trackers, DHT nodes
+  and peers see the host's address and which torrents it takes part in.
+  The DHT contacts third-party bootstrap nodes on its first start.
+  Obfuscation hides the protocol from a casual observer, not the address.
+- The operator remains responsible for the network controls around the
+  host (ISO/IEC 27001 A.8.20–A.8.22) and for what is downloaded and shared
+  under the rules that apply to them.
+
+## Testing
+
+```sh
+cargo test --workspace           # the library, the daemon and the command-line tool
+pnpm --dir web test              # the web UI: its logic, and its screens in a headless Chromium
 podman run --rm -v "$PWD":/work:O docker.io/library/archlinux:base-devel /work/tools/ci.sh
 ```
 
-runs what the repository's CI checks, in a fresh container: the web UI's
-types and build, formatting, clippy, the release build and every test.
+The tests of the library run whole transfers between sessions on loopback:
+downloads and seeding over TCP and uTP, magnet links, the DHT, trackers,
+web seeds, both versions of the format, and what peers do wrong. Those of
+the daemon drive it through its API. The screens of the web UI are tested
+in a headless Chromium against a daemon built with the UI
+(`ATHELION_DAEMON` names it); they are skipped where there is no Chromium.
+No test needs privileges or a network beyond loopback.
 
-## Credits
+Every commit on `main` is checked by `.github/workflows/ci.yml`: the web
+UI's types and build, formatting, clippy, the documentation of the library,
+the release build and every test, in a fresh Arch Linux container
+(`tools/ci.sh`, which runs the same locally, as the last line above).
 
-The web UI bundles the Fraunces, Instrument Sans and Martian Mono typefaces,
-each under the SIL Open Font License 1.1.
+## Third-party components
+
+Any of these, the container images and a downloaded release are
+third-party components that users in regulated environments must review
+before use. The crates' versions are fixed by `Cargo.lock`, those of the
+web UI's packages by `web/pnpm-lock.yaml`.
+
+| Component | Purpose |
+|---|---|
+| tokio | Asynchronous runtime |
+| axum (with hyper) | HTTP server of the API |
+| reqwest, rustls, tokio-rustls, ring | HTTP(S) to trackers and web seeds; HTTPS of the API |
+| sha1, sha2, num-bigint, rand | Piece hashes, the key exchange of obfuscated connections, random numbers |
+| argon2 | Password hashing |
+| redb | The daemon's database |
+| serde, serde_json, toml | Configuration and API data |
+| rustix, socket2 | File operations below a directory, socket options |
+| jiff | The time of day for schedules |
+| rust-embed | Embeds the web UI in the daemon |
+| rpassword, thiserror, tracing, tracing-subscriber | Password prompt, errors, logging |
+| Svelte, Vite, TypeScript, svelte-check | The web UI and its build (build time only) |
+| Fraunces, Instrument Sans, Martian Mono | Typefaces bundled in the web UI |
+| `docker.io/library/archlinux`, Chromium | CI and release builds: the container image, and the browser of the web UI's tests |
+| GitHub Actions (`checkout`, `upload-artifact`, `download-artifact`, `attest-build-provenance`), Sigstore | CI and release workflow only, pinned to commits |
+
+At run time the daemon uses no service of its own choosing but the DHT's
+bootstrap nodes named in its configuration; everything else it contacts is
+named by the torrents it is given.
+
+The typefaces are each under the SIL Open Font License 1.1.
 
 ## Licence
 
-Athelion is licensed under the GNU General Public License, version 3 or (at
-your option) any later version (`GPL-3.0-or-later`). See [LICENSE](LICENSE).
+Athelion is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free
+Software Foundation, either version 3 of the License, or (at your option)
+any later version (`LICENSE`). It is distributed in the hope that it will
+be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
