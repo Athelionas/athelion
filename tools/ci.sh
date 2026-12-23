@@ -59,9 +59,9 @@ export ATHELION_TEST_INTERFACES="athtest0 athtest1"
 step "tests"
 cargo test --locked --workspace --features athelion-daemon/webui
 step "tests of the web UI"
-# (With CI set, a missing browser or daemon is an error, not a reason to
-# leave the screens out.)
-CI=1 ATHELION_DAEMON=$PWD/target/release/athelion-daemon pnpm --dir web test | tee web-test.log
+# (A missing browser or daemon is an error here, not a reason to leave
+# the screens out.)
+CI=1 SCREENS=required ATHELION_DAEMON=$PWD/target/release/athelion-daemon pnpm --dir web test | tee web-test.log
 # (Node's reporter marks its summary with `#` or with `ℹ`, by its
 # version; Playwright's names skipped tests only if there are any.)
 if ! grep -q -E '^(#|ℹ) skipped 0$' web-test.log || ! grep -q -E '^ +[0-9]+ passed' web-test.log || grep -q -E '^ +[0-9]+ (skipped|did not run|flaky)' web-test.log; then

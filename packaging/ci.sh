@@ -23,6 +23,10 @@ work=/srv/athelion-release
 install -d -o build "$work"
 runuser -u build -- bash -euc '
     cd "$1"
+    # The package is checked as on any machine that builds it: its tests
+    # of the screens run where there is a Chromium, and there is none
+    # here. (Release 0.7.0 takes CI as a demand for them.)
+    unset CI
     rustup toolchain install        # the one of rust-toolchain.toml
     packaging/binaries.sh --plain "$2" "$3/binaries" $4
 ' ci "$repository" "$url" "$work" "$version"
