@@ -580,54 +580,63 @@ impl Dht {
     }
 
     async fn receive(self: Arc<Self>) {
-        let mut buf = vec![0u8; 2048];
+        // With uTP on the socket, what waits there is read together.
+        let offload = self.utp.as_ref().and_then(|utp| utp.offload_of(&self.socket));
+        let mut batch = crate::utp::Batch::new(self.utp.is_some());
         loop {
-            let Ok((len, from)) = self.socket.recv_from(&mut buf).await else {
+            if crate::utp::read(&self.socket, offload.as_deref(), &mut batch).await.is_err() {
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 continue;
-            };
-            // Every DHT packet is a dictionary; no uTP packet looks like one.
-            if buf[..len].first() != Some(&b'd') {
-                if let Some(utp) = &self.utp {
-                    utp.deliver(&buf[..len], from);
-                }
-                continue;
             }
-            if !self.may_contact(&from) {
-                continue;
+            for (datagram, from) in batch.datagrams() {
+                self.take(datagram, from).await;
             }
-            let Ok(packet) = bencode::decode(&buf[..len]) else { continue };
-            let Some(packet) = packet.as_dict() else { continue };
-            let Some(transaction) = packet.get("t").and_then(Value::as_bytes) else { continue };
-            match packet.get("y").and_then(Value::as_bytes) {
-                Some(b"r") => {
-                    let Some(mut reply) = packet.get("r").and_then(Value::as_dict).and_then(|body| parse_reply(body, self.v6)) else { continue };
-                    reply.seen_as = packet.get("ip").and_then(Value::as_bytes).and_then(parse_address);
-                    let Ok(transaction) = <[u8; 2]>::try_from(transaction).map(u16::from_be_bytes) else { continue };
-                    let mut pending = self.pending.lock().expect("pending lock");
-                    // The reply must come from the address that was asked.
-                    if pending.get(&transaction).is_some_and(|p| p.addr == from)
-                        && let Some(waiting) = pending.remove(&transaction)
-                    {
-                        let _ = waiting.reply.send(reply);
-                    }
-                }
-                Some(b"q") => {
-                    if let Some(answer) = self.answer(packet, from)
-                        && self.within_budget(from.ip())
-                    {
-                        // The asker is told its address as seen from here (BEP 42).
-                        let reply = Item::dict([
-                            ("ip", Item::Bytes(compact_peer(&from))),
-                            ("r", Item::dict(answer)),
-                            ("t", Item::bytes(transaction)),
-                            ("y", Item::bytes("r")),
-                        ]);
-                        let _ = self.socket.send_to(&reply.encode(), from).await;
-                    }
-                }
-                _ => {}
+        }
+    }
+
+    /// Takes a datagram read from the socket.
+    async fn take(&self, datagram: &[u8], from: SocketAddr) {
+        // Every DHT packet is a dictionary; no uTP packet looks like one.
+        if datagram.first() != Some(&b'd') {
+            if let Some(utp) = &self.utp {
+                utp.deliver(datagram, from);
             }
+            return;
+        }
+        if !self.may_contact(&from) {
+            return;
+        }
+        let Ok(packet) = bencode::decode(datagram) else { return };
+        let Some(packet) = packet.as_dict() else { return };
+        let Some(transaction) = packet.get("t").and_then(Value::as_bytes) else { return };
+        match packet.get("y").and_then(Value::as_bytes) {
+            Some(b"r") => {
+                let Some(mut reply) = packet.get("r").and_then(Value::as_dict).and_then(|body| parse_reply(body, self.v6)) else { return };
+                reply.seen_as = packet.get("ip").and_then(Value::as_bytes).and_then(parse_address);
+                let Ok(transaction) = <[u8; 2]>::try_from(transaction).map(u16::from_be_bytes) else { return };
+                let mut pending = self.pending.lock().expect("pending lock");
+                // The reply must come from the address that was asked.
+                if pending.get(&transaction).is_some_and(|p| p.addr == from)
+                    && let Some(waiting) = pending.remove(&transaction)
+                {
+                    let _ = waiting.reply.send(reply);
+                }
+            }
+            Some(b"q") => {
+                if let Some(answer) = self.answer(packet, from)
+                    && self.within_budget(from.ip())
+                {
+                    // The asker is told its address as seen from here (BEP 42).
+                    let reply = Item::dict([
+                        ("ip", Item::Bytes(compact_peer(&from))),
+                        ("r", Item::dict(answer)),
+                        ("t", Item::bytes(transaction)),
+                        ("y", Item::bytes("r")),
+                    ]);
+                    let _ = self.socket.send_to(&reply.encode(), from).await;
+                }
+            }
+            _ => {}
         }
     }
 

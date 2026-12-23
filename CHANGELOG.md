@@ -6,6 +6,21 @@ Changes that are not released yet are collected under "Unreleased".
 
 ## Unreleased
 
+### Changed
+
+- uTP sends up to eight packets with one system call where the system
+  can take them as one stretch (UDP segmentation offload, Linux 4.18
+  and later), and reads what waits at the socket together. Sending
+  over uTP took about a third of the processor time for it in a
+  measurement between two hosts; receiving is unchanged. Where the
+  system does not offer it, packets go one by one as before.
+
+### Fixed
+
+- A torrent made in the web UI and added at once was shown as done an
+  instant before it was known whether it could be added: a page that
+  looked just then showed neither "added" nor the reason why not.
+
 ## 0.8.0
 
 ### Added

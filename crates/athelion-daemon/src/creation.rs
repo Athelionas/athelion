@@ -215,8 +215,12 @@ impl Manager {
             };
             info!(path = %path.display(), torrent = torrent.as_deref(), "made a torrent");
             // Kept before it is added, so that it can be fetched whatever comes of that.
+            // It is done once it is known what came of adding it: whoever
+            // sees it done sees that too.
             let kept = manager.creation(id, |creation| {
-                creation.view.stage = Stage::Done;
+                if !new.add {
+                    creation.view.stage = Stage::Done;
+                }
                 creation.view.torrent = torrent.clone();
                 creation.file = Some(Arc::new(file.clone()));
             });
@@ -225,9 +229,12 @@ impl Manager {
             }
             let download_dir = path.parent().map(ToOwned::to_owned);
             let added = manager.add(file, NewTorrent { download_dir, paused: false, label }).await;
-            manager.creation(id, |creation| match added {
-                Ok(_) => creation.view.added = true,
-                Err(error) => creation.view.error = Some(format!("the torrent was made, but not added: {error}")),
+            manager.creation(id, |creation| {
+                creation.view.stage = Stage::Done;
+                match added {
+                    Ok(_) => creation.view.added = true,
+                    Err(error) => creation.view.error = Some(format!("the torrent was made, but not added: {error}")),
+                }
             });
         });
         Ok(id)

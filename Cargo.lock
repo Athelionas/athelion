@@ -39,6 +39,7 @@ name = "athelion-core"
 version = "0.8.0"
 dependencies = [
  "num-bigint",
+ "quinn-udp",
  "rand",
  "reqwest",
  "rustix",

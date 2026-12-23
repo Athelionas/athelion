@@ -168,6 +168,27 @@ fn whole_datagrams(_: &UdpSocket, _: bool) -> bool {
     false
 }
 
+/// For the measurement among the tests alone: what is switched off there.
+fn switched_off(what: &str) -> bool {
+    cfg!(test) && std::env::var("ATHELION_BENCH_WITHOUT").is_ok_and(|without| without.split(',').any(|one| one == what))
+}
+
+fn sent_together() -> usize {
+    if cfg!(test) {
+        std::env::var("ATHELION_BENCH_TOGETHER").ok().and_then(|count| count.parse().ok()).unwrap_or(SENT_TOGETHER).min(SENT_TOGETHER)
+    } else {
+        SENT_TOGETHER
+    }
+}
+
+fn offload_wanted() -> bool {
+    !switched_off("offload")
+}
+
+fn send_together_wanted() -> bool {
+    !switched_off("send")
+}
+
 fn decode(data: &[u8]) -> Option<Packet> {
     if data.len() < HEADER || data[0] & 0x0f != 1 || data[0] >> 4 > ST_SYN {
         return None;
@@ -191,10 +212,67 @@ fn decode(data: &[u8]) -> Option<Packet> {
 
 type Key = (SocketAddr, u16);
 
+/// What the system does for a socket beyond one datagram a call: several
+/// read at once, those of one sender handed over as one stretch, and a
+/// stretch of equal datagrams sent as one.
+type Offload = quinn_udp::UdpSocketState;
+
+/// The most packets sent as one stretch. Measured between two hosts,
+/// the processor time of sending falls to a third by eight and little
+/// further by sixteen, and what goes out at once is a burst for the
+/// queues on the way.
+const SENT_TOGETHER: usize = 8;
+/// How many stretches are read from a socket at once.
+const READ_TOGETHER: usize = 8;
+
+/// Datagrams read from a socket together.
+pub(crate) struct Batch {
+    buffers: Vec<Vec<u8>>,
+    meta: Vec<quinn_udp::RecvMeta>,
+    filled: usize,
+}
+
+impl Batch {
+    /// Room for what [`Utp::read`] reads from a socket of a session with
+    /// uTP (`utp`), or for one datagram of the DHT.
+    pub(crate) fn new(utp: bool) -> Self {
+        let (count, size) = if utp { (READ_TOGETHER, 1 << 16) } else { (1, 2048) };
+        Batch { buffers: vec![vec![0u8; size]; count], meta: vec![quinn_udp::RecvMeta::default(); count], filled: 0 }
+    }
+
+    /// The datagrams last read, each with its sender.
+    pub(crate) fn datagrams(&self) -> impl Iterator<Item = (&[u8], SocketAddr)> {
+        (self.buffers.iter().zip(&self.meta).take(self.filled))
+            .flat_map(|(buffer, meta)| buffer[..meta.len].chunks(meta.stride.max(1)).map(|datagram| (datagram, meta.addr)))
+    }
+}
+
+/// Reads what waits at a socket into `batch`: with `offload` as much as
+/// the system gives at once, else one datagram.
+pub(crate) async fn read(socket: &UdpSocket, offload: Option<&Offload>, batch: &mut Batch) -> io::Result<()> {
+    let Batch { buffers, meta, filled } = batch;
+    let Some(offload) = offload else {
+        let (len, from) = socket.recv_from(&mut buffers[0]).await?;
+        meta[0].addr = from;
+        (meta[0].len, meta[0].stride, *filled) = (len, len, 1);
+        return Ok(());
+    };
+    *filled = socket
+        .async_io(tokio::io::Interest::READABLE, || {
+            let mut slices: Vec<io::IoSliceMut<'_>> = buffers.iter_mut().map(|buffer| io::IoSliceMut::new(buffer)).collect();
+            offload.recv(socket.into(), &mut slices, meta)
+        })
+        .await?;
+    Ok(())
+}
+
 /// The uTP side of a session's UDP sockets.
 pub(crate) struct Utp {
     v4: Option<Arc<UdpSocket>>,
     v6: Option<Arc<UdpSocket>>,
+    /// What the system offers to pass datagrams in batches, for each socket.
+    offload4: Option<Arc<Offload>>,
+    offload6: Option<Arc<Offload>>,
     /// Whether connections are tried over uTP before TCP.
     pub(crate) first: std::sync::atomic::AtomicBool,
     /// Says which addresses get no answer at all, once the session has set it.
@@ -221,7 +299,20 @@ impl Utp {
     /// Connections peers open arrive on the receiver returned.
     pub(crate) fn new(v4: Option<Arc<UdpSocket>>, v6: Option<Arc<UdpSocket>>, first: bool) -> (Arc<Self>, mpsc::Receiver<(Stream, SocketAddr)>) {
         let (accepted, incoming) = mpsc::channel(64);
-        (Arc::new(Utp { v4, v6, first: first.into(), refused: OnceLock::new(), connections: Mutex::new(HashMap::new()), accepted }), incoming)
+        // Asked of the system once for each socket; where it cannot be
+        // had, datagrams go one by one as before. (It also asks for
+        // whole datagrams always, which is for the size search alone.)
+        let offload = |socket: &Option<Arc<UdpSocket>>| {
+            let socket = socket.as_ref().filter(|_| offload_wanted())?;
+            let offload = Offload::new(socket.as_ref().into()).ok()?;
+            whole_datagrams(socket, false);
+            Some(Arc::new(offload))
+        };
+        let (offload4, offload6) = (offload(&v4), offload(&v6));
+        (
+            Arc::new(Utp { v4, v6, offload4, offload6, first: first.into(), refused: OnceLock::new(), connections: Mutex::new(HashMap::new()), accepted }),
+            incoming,
+        )
     }
 
     /// Reads a socket that nothing else reads. Where the DHT reads it,
@@ -229,14 +320,23 @@ impl Utp {
     pub(crate) fn serve(self: &Arc<Self>, socket: Arc<UdpSocket>) -> JoinHandle<()> {
         let utp = self.clone();
         tokio::spawn(async move {
-            let mut buf = vec![0u8; 2048];
+            let offload = utp.offload_of(&socket);
+            let mut batch = Batch::new(true);
             loop {
-                match socket.recv_from(&mut buf).await {
-                    Ok((n, from)) => utp.deliver(&buf[..n], from),
+                match read(&socket, offload.as_deref(), &mut batch).await {
+                    Ok(()) => batch.datagrams().for_each(|(datagram, from)| utp.deliver(datagram, from)),
                     Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
                 }
             }
         })
+    }
+
+    /// What the system offers for one of this session's sockets. Whoever
+    /// reads the socket reads it with this ([`read`]): datagrams of one
+    /// sender arrive as one stretch otherwise.
+    pub(crate) fn offload_of(&self, socket: &Arc<UdpSocket>) -> Option<Arc<Offload>> {
+        let of = |ours: &Option<Arc<UdpSocket>>, offload: &Option<Arc<Offload>>| ours.as_ref().filter(|ours| Arc::ptr_eq(ours, socket)).and(offload.clone());
+        of(&self.v4, &self.offload4).or_else(|| of(&self.v6, &self.offload6))
     }
 
     /// Ends every connection. Each tells its peer and gives up its
@@ -247,6 +347,13 @@ impl Utp {
 
     fn socket_for(&self, addr: &SocketAddr) -> Option<Arc<UdpSocket>> {
         if addr.is_ipv4() { self.v4.clone() } else { self.v6.clone() }
+    }
+
+    fn connection(&self, socket: Arc<UdpSocket>, peer: SocketAddr, send_id: u16) -> Connection {
+        let offload = self.offload_of(&socket).filter(|_| send_together_wanted());
+        let mut connection = Connection::new(socket, peer, send_id);
+        connection.offload = offload;
+        connection
     }
 
     /// Takes a datagram received on one of the sockets.
@@ -279,7 +386,7 @@ impl Utp {
         connections.insert(key, sender);
         drop(connections);
         let registration = Registration { utp: self.clone(), key };
-        let mut connection = Connection::new(socket, from, packet.header.connection);
+        let mut connection = self.connection(socket, from, packet.header.connection);
         connection.ack = packet.header.seq;
         connection.seq = rand::random();
         let accepted = self.accepted.clone();
@@ -323,7 +430,7 @@ impl Utp {
             id
         };
         let registration = Registration { utp: self.clone(), key: (addr, receive_id) };
-        let mut connection = Connection::new(socket, addr, receive_id.wrapping_add(1));
+        let mut connection = self.connection(socket, addr, receive_id.wrapping_add(1));
         let (ours, theirs) = tokio::io::duplex(64 * 1024);
         let (connected, outcome) = oneshot::channel();
         tokio::spawn(async move {
@@ -416,6 +523,8 @@ impl DatagramSearch {
 
 struct Connection {
     socket: Arc<UdpSocket>,
+    /// Set where packets can be sent several at once.
+    offload: Option<Arc<Offload>>,
     peer: SocketAddr,
     /// The identifier the peer listens for.
     send_id: u16,
@@ -482,6 +591,7 @@ impl Connection {
     fn new(socket: Arc<UdpSocket>, peer: SocketAddr, send_id: u16) -> Self {
         Connection {
             socket,
+            offload: None,
             send_id,
             seq: 1,
             ack: 0,
@@ -526,6 +636,12 @@ impl Connection {
         RECEIVE_BUFFER.saturating_sub(self.inbox.len() - self.inbox_taken + held)
     }
 
+    fn header(&mut self, kind: u8, connection: u16, seq: u16) -> Header {
+        let window = self.receive_window();
+        self.told_closed = window < MSS;
+        Header { kind, connection, timestamp: now_micros(), delay: self.reply_delay, window: window as u32, seq, ack: self.ack }
+    }
+
     async fn send(&mut self, kind: u8, connection: u16, seq: u16, payload: &[u8]) {
         self.send_filled(kind, connection, seq, payload, None).await;
     }
@@ -533,9 +649,7 @@ impl Connection {
     /// Sends a packet; with `fill`, padded to that size and whole or not
     /// at all. Returns whether it was handed to the network.
     async fn send_filled(&mut self, kind: u8, connection: u16, seq: u16, payload: &[u8], fill: Option<usize>) -> bool {
-        let window = self.receive_window();
-        self.told_closed = window < MSS;
-        let header = Header { kind, connection, timestamp: now_micros(), delay: self.reply_delay, window: window as u32, seq, ack: self.ack };
+        let header = self.header(kind, connection, seq);
         // Packets held out of order are named, so that the peer sends
         // again only what is missing.
         let sack = (kind == ST_STATE && !self.out_of_order.is_empty()).then(|| {
@@ -617,6 +731,81 @@ impl Connection {
             waited: false,
         });
         self.transmit(self.unacked.len() - 1).await;
+    }
+
+    /// Queues what was read for the peer, a packet for each stretch of
+    /// the packet size, and sends them: together where the system takes
+    /// equal datagrams as one, which is one call and one way through the
+    /// network stack for all of them.
+    async fn push_data(&mut self, data: &[u8]) {
+        let together = self.offload.as_ref().map_or(1, |offload| offload.max_gso_segments().min(sent_together()));
+        if together < 2 || data.len() <= self.mss {
+            return self.push(ST_DATA, data.to_vec()).await;
+        }
+        // Packets at the end of what is unconfirmed that are not sent yet.
+        let mut held = 0;
+        for payload in data.chunks(self.mss) {
+            let seq = self.seq;
+            self.seq = self.seq.wrapping_add(1);
+            if payload.len() == self.mss {
+                self.sizes.trying = self.sizes.next(&self.peer).map(|size| (seq, size)).or(self.sizes.trying);
+            }
+            let now = Instant::now();
+            self.unacked.push_back(Sent {
+                seq,
+                kind: ST_DATA,
+                payload: payload.to_vec(),
+                sent_at: now,
+                transmissions: 0,
+                in_flight: false,
+                resend: false,
+                urgent: false,
+                acked: false,
+                waited: false,
+            });
+            // A packet that tries a size goes by itself, padded.
+            if self.sizes.trying.is_some_and(|(trying, _)| trying == seq) {
+                self.send_together(held, 1).await;
+                self.transmit(self.unacked.len() - 1).await;
+                held = 0;
+                continue;
+            }
+            held += 1;
+            if held == together {
+                self.send_together(held, 0).await;
+                held = 0;
+            }
+        }
+        self.send_together(held, 0).await;
+    }
+
+    /// Sends for the first time the `count` packets that end `after`
+    /// packets before the end of what is unconfirmed.
+    async fn send_together(&mut self, count: usize, after: usize) {
+        let first = self.unacked.len() - after - count;
+        let offload = match (&self.offload, count) {
+            (_, 0) => return,
+            (Some(offload), 2..) => offload.clone(),
+            _ => {
+                for index in first..first + count {
+                    self.transmit(index).await;
+                }
+                return;
+            }
+        };
+        let mut datagrams = Vec::with_capacity(count * (HEADER + self.mss));
+        for index in first..first + count {
+            let seq = self.unacked[index].seq;
+            let header = self.header(ST_DATA, self.send_id, seq);
+            let packet = &mut self.unacked[index];
+            (packet.transmissions, packet.sent_at, packet.in_flight) = (1, Instant::now(), true);
+            self.flight += packet.payload.len().max(1);
+            datagrams.extend(encode(&header, None, &packet.payload, None));
+        }
+        let transmit = quinn_udp::Transmit { destination: self.peer, ecn: None, contents: &datagrams, segment_size: Some(HEADER + self.mss), src_ip: None };
+        // Datagrams that cannot be sent are datagrams lost.
+        let socket = &self.socket;
+        let _ = socket.async_io(tokio::io::Interest::WRITABLE, || offload.send(socket.as_ref().into(), &transmit)).await;
     }
 
     /// Sends again what was marked for it, as far as the window allows.
@@ -999,7 +1188,7 @@ impl Connection {
     async fn run(&mut self, mut packets: mpsc::Receiver<Packet>, local: Stream) {
         self.first_seq = self.seq;
         let (mut from_reader, mut to_reader) = tokio::io::split(local);
-        let mut buf = vec![0u8; TOP_DATAGRAM_V4 - HEADER];
+        let mut buf = vec![0u8; (TOP_DATAGRAM_V4 - HEADER) * SENT_TOGETHER];
         let mut reader_gone = false;
         let clean = loop {
             if self.done && self.unacked.is_empty() {
@@ -1013,6 +1202,10 @@ impl Connection {
             let pending = &self.inbox[self.inbox_taken..];
             let (could_send, waiting_since) = (self.may_send(), Instant::now());
             let mss = self.mss;
+            // As many packets are read for as the window has room for,
+            // where they can go out together.
+            let room = (self.window.min(self.peer_window as f64) - self.flight as f64) / mss as f64;
+            let read = mss * if self.offload.is_some() { (room as usize).clamp(1, sent_together()) } else { 1 };
             if !self.done && (self.flight + mss) as f64 > self.window {
                 self.window_full = Some(waiting_since);
             }
@@ -1021,7 +1214,7 @@ impl Connection {
             let deadline = if probe_first { probe_at } else { timeout_at };
             let step = tokio::select! {
                 packet = packets.recv() => Step::Packet(packet),
-                read = from_reader.read(&mut buf[..mss]), if self.may_send() => Step::FromReader(read),
+                read = from_reader.read(&mut buf[..read]), if self.may_send() => Step::FromReader(read),
                 written = to_reader.write(pending), if !pending.is_empty() && !reader_gone => Step::ToReader(written),
                 _ = tokio::time::sleep_until(deadline.unwrap_or_else(Instant::now).into()), if deadline.is_some() => Step::Timeout,
             };
@@ -1047,7 +1240,7 @@ impl Connection {
                     self.done = true;
                     self.push(ST_FIN, Vec::new()).await;
                 }
-                Step::FromReader(Ok(n)) => self.push(ST_DATA, buf[..n].to_vec()).await,
+                Step::FromReader(Ok(n)) => self.push_data(&buf[..n]).await,
                 Step::ToReader(Ok(n)) if n > 0 => {
                     self.inbox_taken += n;
                     if self.inbox_taken == self.inbox.len() {
@@ -1219,6 +1412,132 @@ mod tests {
         drop(stream);
         tokio::time::timeout(Duration::from_secs(60), accepting).await.expect("the transfer did not end").unwrap();
         tasks.into_iter().for_each(|task| task.abort());
+    }
+
+    /// Not a test: how fast one connection carries bytes one way between
+    /// two sockets of this host, and what processor time both ends take
+    /// for it together. `cargo test --release -p athelion-core --lib
+    /// utp::tests::measures -- --ignored --nocapture`, with the size in
+    /// MiB in `ATHELION_BENCH_MIB`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "a measurement, run by hand"]
+    async fn measures_a_transfer_one_way() {
+        fn ticks() -> (u64, u64) {
+            let stat = std::fs::read_to_string("/proc/self/stat").unwrap_or_default();
+            let fields: Vec<&str> = stat.rsplit(')').next().unwrap_or("").split_whitespace().collect();
+            let field = |at: usize| fields.get(at).and_then(|field| field.parse().ok()).unwrap_or(0);
+            (field(11), field(12))
+        }
+        let size = std::env::var("ATHELION_BENCH_MIB").ok().and_then(|size| size.parse().ok()).unwrap_or(256usize) << 20;
+        let bind = || async { Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap()) };
+        let (socket_a, socket_b) = (bind().await, bind().await);
+        let addr_b = socket_b.local_addr().unwrap();
+        let (a, _unused) = Utp::new(Some(socket_a.clone()), None, false);
+        let (b, mut incoming) = Utp::new(Some(socket_b.clone()), None, false);
+        let tasks = [a.serve(socket_a), b.serve(socket_b)];
+        let receiving = tokio::spawn(async move {
+            let (mut stream, _) = incoming.recv().await.unwrap();
+            let (mut buf, mut total) = (vec![0u8; 1 << 16], 0usize);
+            loop {
+                match stream.read(&mut buf).await.unwrap() {
+                    0 => break total,
+                    n => total += n,
+                }
+            }
+        });
+        let mut stream = a.connect(addr_b).await.unwrap();
+        let chunk = pattern(1 << 16, 3);
+        let (before, started) = (ticks(), Instant::now());
+        for _ in 0..size / chunk.len() {
+            stream.write_all(&chunk).await.unwrap();
+        }
+        stream.shutdown().await.unwrap();
+        assert_eq!(receiving.await.unwrap(), size);
+        let (after, took) = (ticks(), started.elapsed().as_secs_f64());
+        let mib = (size >> 20) as f64;
+        let (user, system) = ((after.0 - before.0) as f64 / 100.0, (after.1 - before.1) as f64 / 100.0);
+        println!(
+            "{mib} MiB in {took:.2} s: {:.0} MiB/s; user {user:.2} s, system {system:.2} s; {:.1} ms of processor time a MiB",
+            mib / took,
+            (user + system) * 1000.0 / mib
+        );
+        tasks.into_iter().for_each(|task| task.abort());
+    }
+
+    /// Not a test either: the same between two hosts, each running this
+    /// with its part. One waits (`ATHELION_BENCH_LISTEN=<address:port>`),
+    /// the other connects (`ATHELION_BENCH_PEER=<address:port>`) and
+    /// sends, or with `ATHELION_BENCH_TAKE` set has the one waiting send.
+    /// Each prints its own rate and processor time.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "a measurement, run by hand"]
+    async fn measures_a_transfer_between_hosts() {
+        fn ticks() -> u64 {
+            let stat = std::fs::read_to_string("/proc/self/stat").unwrap_or_default();
+            let fields: Vec<&str> = stat.rsplit(')').next().unwrap_or("").split_whitespace().collect();
+            (11..=12).map(|at| fields.get(at).and_then(|field| field.parse::<u64>().ok()).unwrap_or(0)).sum()
+        }
+        async fn send(stream: &mut Stream, size: usize) {
+            let chunk = pattern(1 << 16, 3);
+            for _ in 0..size / chunk.len() {
+                stream.write_all(&chunk).await.unwrap();
+            }
+            stream.shutdown().await.unwrap();
+            // Until the other end has said that it has everything.
+            let _ = stream.read(&mut [0u8; 1]).await;
+        }
+        async fn take(stream: &mut Stream, size: usize) {
+            let (mut buf, mut total) = (vec![0u8; 1 << 16], 0usize);
+            while total < size {
+                match stream.read(&mut buf).await.unwrap() {
+                    0 => break,
+                    n => total += n,
+                }
+            }
+            assert_eq!(total, size);
+            let _ = stream.shutdown().await;
+        }
+        let size = std::env::var("ATHELION_BENCH_MIB").ok().and_then(|size| size.parse().ok()).unwrap_or(256usize) << 20;
+        let (listen, peer) = (std::env::var("ATHELION_BENCH_LISTEN").ok(), std::env::var("ATHELION_BENCH_PEER").ok());
+        let local: SocketAddr = listen.as_deref().unwrap_or("0.0.0.0:0").parse().unwrap();
+        let socket = Arc::new(UdpSocket::bind(local).await.unwrap());
+        let (v4, v6) = if local.is_ipv4() { (Some(socket.clone()), None) } else { (None, Some(socket.clone())) };
+        let (utp, mut incoming) = Utp::new(v4, v6, false);
+        let serving = utp.serve(socket);
+        // Where a firewall lets in only what answers: the one waiting
+        // sends first (`ATHELION_BENCH_OPEN=<address:port>` of the other).
+        if let Ok(other) = std::env::var("ATHELION_BENCH_OPEN") {
+            utp.open_path(other.parse().unwrap());
+        }
+        let (mut stream, sends, size) = match peer {
+            Some(peer) => {
+                let mut stream = utp.connect(peer.parse().unwrap()).await.unwrap();
+                let takes = std::env::var("ATHELION_BENCH_TAKE").is_ok();
+                stream.write_all(&[u8::from(takes)]).await.unwrap();
+                stream.write_all(&(size as u64).to_be_bytes()).await.unwrap();
+                (stream, !takes, size)
+            }
+            None => {
+                let (mut stream, _) = incoming.recv().await.unwrap();
+                let mut said = [0u8; 9];
+                stream.read_exact(&mut said).await.unwrap();
+                (stream, said[0] == 1, u64::from_be_bytes(said[1..].try_into().unwrap()) as usize)
+            }
+        };
+        let (before, started) = (ticks(), Instant::now());
+        match sends {
+            true => send(&mut stream, size).await,
+            false => take(&mut stream, size).await,
+        }
+        let (took, used) = (started.elapsed().as_secs_f64(), (ticks() - before) as f64 / 100.0);
+        let mib = (size >> 20) as f64;
+        println!(
+            "{} {mib} MiB in {took:.2} s: {:.1} MiB/s; {used:.2} s of processor time, {:.1} ms a MiB",
+            if sends { "sent" } else { "took" },
+            mib / took,
+            used * 1000.0 / mib
+        );
+        serving.abort();
     }
 
     /// An acknowledgement that arrives after a later one names packets
