@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use num_bigint::BigUint;
 use sha1::{Digest, Sha1};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf, ReadHalf, WriteHalf};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf, ReadHalf, WriteHalf};
 use tokio::net::TcpStream;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::time::timeout;
@@ -65,6 +65,9 @@ const UTP_DELAY: Duration = Duration::from_secs(2);
 pub(crate) enum Transport {
     Tcp(TcpStream),
     Utp(utp::Stream),
+    /// A WebRTC data channel, whose task is at the other end of this.
+    #[cfg_attr(not(feature = "webrtc"), allow(dead_code))]
+    Channel(DuplexStream),
 }
 
 impl From<TcpStream> for Transport {
@@ -78,6 +81,7 @@ impl AsyncRead for Transport {
         match self.get_mut() {
             Transport::Tcp(stream) => Pin::new(stream).poll_read(cx, buf),
             Transport::Utp(stream) => Pin::new(stream).poll_read(cx, buf),
+            Transport::Channel(stream) => Pin::new(stream).poll_read(cx, buf),
         }
     }
 }
@@ -87,6 +91,7 @@ impl AsyncWrite for Transport {
         match self.get_mut() {
             Transport::Tcp(stream) => Pin::new(stream).poll_write(cx, buf),
             Transport::Utp(stream) => Pin::new(stream).poll_write(cx, buf),
+            Transport::Channel(stream) => Pin::new(stream).poll_write(cx, buf),
         }
     }
 
@@ -94,6 +99,7 @@ impl AsyncWrite for Transport {
         match self.get_mut() {
             Transport::Tcp(stream) => Pin::new(stream).poll_flush(cx),
             Transport::Utp(stream) => Pin::new(stream).poll_flush(cx),
+            Transport::Channel(stream) => Pin::new(stream).poll_flush(cx),
         }
     }
 
@@ -101,6 +107,7 @@ impl AsyncWrite for Transport {
         match self.get_mut() {
             Transport::Tcp(stream) => Pin::new(stream).poll_shutdown(cx),
             Transport::Utp(stream) => Pin::new(stream).poll_shutdown(cx),
+            Transport::Channel(stream) => Pin::new(stream).poll_shutdown(cx),
         }
     }
 }
@@ -108,6 +115,7 @@ impl AsyncWrite for Transport {
 enum ReadSide {
     Tcp(OwnedReadHalf),
     Utp(ReadHalf<utp::Stream>),
+    Channel(ReadHalf<DuplexStream>),
 }
 
 impl AsyncRead for ReadSide {
@@ -115,6 +123,7 @@ impl AsyncRead for ReadSide {
         match self.get_mut() {
             ReadSide::Tcp(half) => Pin::new(half).poll_read(cx, buf),
             ReadSide::Utp(half) => Pin::new(half).poll_read(cx, buf),
+            ReadSide::Channel(half) => Pin::new(half).poll_read(cx, buf),
         }
     }
 }
@@ -122,6 +131,7 @@ impl AsyncRead for ReadSide {
 enum WriteSide {
     Tcp(OwnedWriteHalf),
     Utp(WriteHalf<utp::Stream>),
+    Channel(WriteHalf<DuplexStream>),
 }
 
 impl AsyncWrite for WriteSide {
@@ -129,6 +139,7 @@ impl AsyncWrite for WriteSide {
         match self.get_mut() {
             WriteSide::Tcp(half) => Pin::new(half).poll_write(cx, buf),
             WriteSide::Utp(half) => Pin::new(half).poll_write(cx, buf),
+            WriteSide::Channel(half) => Pin::new(half).poll_write(cx, buf),
         }
     }
 
@@ -136,6 +147,7 @@ impl AsyncWrite for WriteSide {
         match self.get_mut() {
             WriteSide::Tcp(half) => Pin::new(half).poll_flush(cx),
             WriteSide::Utp(half) => Pin::new(half).poll_flush(cx),
+            WriteSide::Channel(half) => Pin::new(half).poll_flush(cx),
         }
     }
 
@@ -143,6 +155,7 @@ impl AsyncWrite for WriteSide {
         match self.get_mut() {
             WriteSide::Tcp(half) => Pin::new(half).poll_shutdown(cx),
             WriteSide::Utp(half) => Pin::new(half).poll_shutdown(cx),
+            WriteSide::Channel(half) => Pin::new(half).poll_shutdown(cx),
         }
     }
 }
@@ -154,18 +167,24 @@ pub(crate) struct Link {
     pub encrypted: bool,
     /// Carried by uTP rather than TCP.
     pub utp: bool,
+    /// Carried by a WebRTC data channel.
+    pub webrtc: bool,
 }
 
 impl Link {
     fn new(stream: Transport, prefix: Vec<u8>, ciphers: Option<(Rc4, Rc4)>) -> Self {
-        let (reader, writer, utp) = match stream {
+        let (reader, writer, utp, webrtc) = match stream {
             Transport::Tcp(stream) => {
                 let (reader, writer) = stream.into_split();
-                (ReadSide::Tcp(reader), WriteSide::Tcp(writer), false)
+                (ReadSide::Tcp(reader), WriteSide::Tcp(writer), false, false)
             }
             Transport::Utp(stream) => {
                 let (reader, writer) = tokio::io::split(stream);
-                (ReadSide::Utp(reader), WriteSide::Utp(writer), true)
+                (ReadSide::Utp(reader), WriteSide::Utp(writer), true, false)
+            }
+            Transport::Channel(stream) => {
+                let (reader, writer) = tokio::io::split(stream);
+                (ReadSide::Channel(reader), WriteSide::Channel(writer), false, true)
             }
         };
         let encrypted = ciphers.is_some();
@@ -175,7 +194,15 @@ impl Link {
             writer: Writer { inner: writer, cipher: encrypt, scratch: Vec::new(), sent: 0 },
             encrypted,
             utp,
+            webrtc,
         }
+    }
+
+    /// A connection that is used as it is: a WebRTC data channel is
+    /// encrypted below and takes no obfuscation.
+    #[cfg_attr(not(feature = "webrtc"), allow(dead_code))]
+    pub(crate) fn plain(stream: Transport) -> Self {
+        Link::new(stream, Vec::new(), None)
     }
 }
 

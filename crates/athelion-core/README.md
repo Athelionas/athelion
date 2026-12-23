@@ -61,8 +61,12 @@ about one that is not.
 - **The interface is not stable yet.** The version is 0.1; names and
   signatures change between versions while the client built on it grows.
   The crate is not published on a registry.
-- **Not supported:** WebSocket trackers and WebRTC peers (WebTorrent),
-  proxies, and super-seeding.
+- **Peers in browsers** (WebTorrent: WebRTC data channels, with peers
+  introduced by WebSocket trackers) are met where `Settings::webrtc` is
+  set. That part is the crate's `webrtc` feature, on by default; it
+  brings in the `rtc` crate and about seventy others, and a build without
+  it (`default-features = false`) leaves them out.
+- **Not supported:** proxies, and super-seeding.
 
 ## Licence
 

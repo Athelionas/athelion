@@ -85,6 +85,15 @@ pub(super) async fn announce_loop(
         .iter()
         .enumerate()
         .map(|(at, url)| match tracker::check_url(url) {
+            // A WebSocket tracker has a task of its own, where the
+            // session meets the peers it introduces.
+            #[cfg(feature = "webrtc")]
+            Ok(()) if tracker::is_websocket(url) && shared.session.webrtc.is_some() => false,
+            Ok(()) if tracker::is_websocket(url) => {
+                let info = &mut status.lock().expect("tracker status lock")[at];
+                (info.state, info.error) = (TrackerState::Failed, Some(clean(&tracker::Error::WebSocket.to_string())));
+                false
+            }
             Ok(()) => true,
             Err(error) => {
                 debug!(url, %error, "tracker left out");
@@ -201,7 +210,9 @@ pub(super) async fn announce_loop(
         }
         failed_rounds = if answered.is_some() { 0 } else { failed_rounds + 1 };
         let next = SystemTime::now() + wait;
-        status.lock().expect("tracker status lock").iter_mut().for_each(|info| info.next_announce = Some(next));
+        for (info, _) in status.lock().expect("tracker status lock").iter_mut().zip(&usable).filter(|(_, usable)| **usable) {
+            info.next_announce = Some(next);
+        }
 
         // The tracker that answered is also asked for the size of the
         // swarm, while waiting and not too often.

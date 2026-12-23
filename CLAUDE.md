@@ -9,7 +9,7 @@ needed to change the code safely.
 
 | Path | Contents |
 |---|---|
-| `crates/athelion-core` | The protocol engine, a library: metainfo, storage, peers, trackers, DHT, uTP, obfuscation, port mapping. |
+| `crates/athelion-core` | The protocol engine, a library: metainfo, storage, peers, trackers, DHT, uTP, obfuscation, port mapping, WebRTC peers (feature `webrtc`). |
 | `crates/athelion-cli` | `athelion`: downloads and creates torrents by itself; `athelion remote` talks to a daemon. |
 | `crates/athelion-daemon` | `athelion-daemon`: configuration, database, accounts and tokens, the API under `/api/v1`, the embedded web UI (feature `webui`). |
 | `web/` | The web UI (Svelte 5, Vite, TypeScript, pnpm). |

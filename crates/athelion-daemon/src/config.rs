@@ -117,6 +117,10 @@ pub struct Peers {
     pub utp: bool,
     /// Try uTP before TCP on outgoing connections, not after it.
     pub utp_first: bool,
+    /// Meet peers over WebRTC as well, as browsers and other WebTorrent
+    /// clients do: those that the WebSocket trackers of a torrent
+    /// introduce.
+    pub webrtc: bool,
     /// Peer connections for all torrents together.
     pub max_connections: usize,
     /// Also look for peers on the local network by multicast. Every host
@@ -141,6 +145,7 @@ impl Default for Peers {
             encryption: Encryption::default(),
             utp: true,
             utp_first: false,
+            webrtc: false,
             max_connections: athelion_core::session::DEFAULT_MAX_CONNECTIONS,
             local_discovery: false,
             port_mapping: false,
@@ -186,6 +191,9 @@ pub struct Network {
     pub local_discovery: bool,
     pub port_mapping: bool,
     pub dht: bool,
+    /// Absent in what an earlier version stored: off then.
+    #[serde(default)]
+    pub webrtc: bool,
     /// The port peers connect to, on the address the file names. Absent
     /// in what an earlier version stored: the file's port then.
     #[serde(default)]
@@ -220,6 +228,7 @@ impl Config {
             local_discovery: self.peers.local_discovery,
             port_mapping: self.peers.port_mapping,
             dht: self.dht.enabled,
+            webrtc: self.peers.webrtc,
             port: Some(self.peers.listen.port()),
         }
     }
@@ -233,6 +242,7 @@ impl Config {
         self.peers.local_discovery = network.local_discovery;
         self.peers.port_mapping = network.port_mapping;
         self.dht.enabled = network.dht;
+        self.peers.webrtc = network.webrtc;
         if let Some(port) = network.port {
             self.peers.listen.set_port(port);
         }

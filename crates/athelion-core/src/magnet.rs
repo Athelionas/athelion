@@ -217,7 +217,7 @@ mod tests {
         assert_eq!(magnet.info_hash[..3], [0xc1, 0x2f, 0xe1]);
         assert_eq!(magnet.name.as_deref(), Some("Field Recordings Vol. 3"));
         assert_eq!(magnet.trackers, ["udp://tracker.example.net:6969", "https://tracker.example.org/announce"]);
-        assert_eq!(magnet.peers, ["192.0.2.7:6881".parse().unwrap()]);
+        assert_eq!(magnet.peers, ["192.0.2.7:6881".parse::<SocketAddr>().unwrap()]);
         assert_eq!(magnet.web_seeds, ["https://mirror.example.org/files/"]);
     }
 

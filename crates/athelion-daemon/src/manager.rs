@@ -340,6 +340,8 @@ pub struct PeerView {
     pub encrypted: bool,
     /// Whether the connection runs over uTP rather than TCP.
     pub utp: bool,
+    /// Whether the connection is a WebRTC data channel.
+    pub webrtc: bool,
     /// Share of the torrent the peer has, from 0 to 1.
     pub progress: f64,
     /// Bytes received from and sent to the peer on this connection.
@@ -1986,6 +1988,7 @@ impl Manager {
                 outgoing: peer.outgoing,
                 encrypted: peer.encrypted,
                 utp: peer.utp,
+                webrtc: peer.webrtc,
                 progress: f64::from(peer.pieces) / f64::from(pieces_total),
                 downloaded: peer.downloaded,
                 uploaded: peer.uploaded,

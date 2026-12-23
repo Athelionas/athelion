@@ -13,6 +13,10 @@ pub(super) enum Origin {
     Incoming(Box<Link>, [u8; 20], bool, bool, bool),
     /// Greeted already, when it was asked for a magnet link's metadata.
     Adopted(Box<metadata::Kept>),
+    /// Open and not greeted by either side, as a WebRTC data channel is;
+    /// and whether opening it was our doing.
+    #[cfg(feature = "webrtc")]
+    Linked(Box<Link>, bool),
 }
 
 /// Runs one peer connection and always reports its end to the actor.
@@ -28,6 +32,8 @@ pub(super) async fn peer_session(addr: SocketAddr, origin: Origin, shared: &Arc<
     let other = match &origin {
         Origin::Outgoing { other, .. } | Origin::Incoming(.., other) => *other,
         Origin::Adopted(_) => false,
+        #[cfg(feature = "webrtc")]
+        Origin::Linked(..) => false,
     };
     let info_hash = shared.hash(other);
     let ours = Handshake { reserved: RESERVED, info_hash, peer_id: shared.session.peer_id };
@@ -35,6 +41,8 @@ pub(super) async fn peer_session(addr: SocketAddr, origin: Origin, shared: &Arc<
         Origin::Outgoing { .. } => true,
         Origin::Incoming(..) => false,
         Origin::Adopted(kept) => kept.outgoing,
+        #[cfg(feature = "webrtc")]
+        Origin::Linked(_, outgoing) => *outgoing,
     };
     let mut heard = Vec::new();
     let greeted = matches!(origin, Origin::Adopted(_));
@@ -77,8 +85,23 @@ pub(super) async fn peer_session(addr: SocketAddr, origin: Origin, shared: &Arc<
             stream.writer.write_all(&ours.to_bytes()).await?;
             (stream, peer_id, extended, fast)
         }
+        // Both sides greet at once, whoever offered the connection.
+        #[cfg(feature = "webrtc")]
+        Origin::Linked(mut stream, _) => {
+            let mut bytes = [0u8; HANDSHAKE_LEN];
+            stream.writer.write_all(&ours.to_bytes()).await?;
+            timeout(CONNECT_TIMEOUT, stream.reader.read_exact(&mut bytes)).await.map_err(|_| PeerError::Timeout)??;
+            let theirs = Handshake::from_bytes(&bytes)?;
+            if theirs.info_hash != info_hash {
+                return Err(PeerError::InfoHashMismatch);
+            }
+            if theirs.peer_id == ours.peer_id {
+                return Err(PeerError::SelfConnection);
+            }
+            (stream, theirs.peer_id, theirs.supports_extensions(), theirs.supports_fast())
+        }
     };
-    let (encrypted, utp) = (link.encrypted, link.utp);
+    let (encrypted, utp, webrtc) = (link.encrypted, link.utp, link.webrtc);
     let mut reader = BufReader::new(link.reader);
     let mut writer = BufWriter::new(link.writer);
     if extended {
@@ -90,8 +113,20 @@ pub(super) async fn peer_session(addr: SocketAddr, origin: Origin, shared: &Arc<
     let uploaded = Arc::new(AtomicU64::new(0));
     let cancelled = Cancelled::default();
     let (tx, mut commands) = mpsc::channel(COMMAND_QUEUE);
-    let connected =
-        Event::Connected { addr, peer_id, outgoing, other, encrypted, utp, fast, greeted, tx, uploaded: uploaded.clone(), cancelled: cancelled.clone() };
+    let connected = Event::Connected {
+        addr,
+        peer_id,
+        outgoing,
+        other,
+        encrypted,
+        utp,
+        webrtc,
+        fast,
+        greeted,
+        tx,
+        uploaded: uploaded.clone(),
+        cancelled: cancelled.clone(),
+    };
     if events.send(connected).await.is_err() {
         return Ok(());
     }

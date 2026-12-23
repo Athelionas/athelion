@@ -888,7 +888,7 @@ mod tests {
         assert_eq!(db.banned_ranges().unwrap(), ["198.51.100.0/24"]);
         assert!(db.dht_nodes().unwrap().is_empty());
         db.set_dht_nodes(&["192.0.2.1:6881".parse().unwrap()]).unwrap();
-        assert_eq!(db.dht_nodes().unwrap(), ["192.0.2.1:6881".parse().unwrap()]);
+        assert_eq!(db.dht_nodes().unwrap(), ["192.0.2.1:6881".parse::<std::net::SocketAddr>().unwrap()]);
 
         db.set_password_hash("hash-2").unwrap();
         assert!(!db.session_valid(&[7; 32], 0).unwrap(), "password change logs everyone out");

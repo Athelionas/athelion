@@ -9,17 +9,32 @@ readme = "README.md"
 keywords = ["bittorrent", "torrent", "p2p", "dht", "magnet"]
 categories = ["network-programming"]
 
+[features]
+default = ["webrtc"]
+# Peers over WebRTC data channels, introduced by WebSocket trackers
+# (WebTorrent). It brings in a WebRTC implementation and its many crates;
+# a session uses it only where its settings say so.
+webrtc = ["dep:bytes", "dep:futures-util", "dep:rtc", "dep:rustls", "dep:rustls-native-certs", "dep:serde_json", "dep:tokio-rustls", "dep:tokio-tungstenite"]
+
 [dependencies]
+bytes = { version = "1", optional = true }
+futures-util = { version = "0.3", default-features = false, features = ["sink"], optional = true }
 num-bigint.workspace = true
 quinn-udp = { version = "0.5.14", default-features = false }
 rand.workspace = true
 reqwest.workspace = true
+rtc = { version = "0.21.5", optional = true }
+rustls = { workspace = true, optional = true }
+rustls-native-certs = { version = "0.8", optional = true }
 rustix = { version = "1.1.7", features = ["fs", "net"] }
+serde_json = { workspace = true, optional = true }
 sha1.workspace = true
 sha2.workspace = true
 socket2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tokio-rustls = { workspace = true, optional = true }
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["handshake"], optional = true }
 tracing.workspace = true
 
 [dev-dependencies]

@@ -675,6 +675,10 @@
             <input type="checkbox" disabled={restarting} bind:checked={network.port_mapping} />
             <span>Port mapping <small>asks the router (NAT-PMP or UPnP) to pass the peer port on</small></span>
           </label>
+          <label class="inline">
+            <input type="checkbox" disabled={restarting} bind:checked={network.webrtc} />
+            <span>WebRTC peers <small>meets browsers and other WebTorrent clients through the WebSocket trackers of a torrent</small></span>
+          </label>
         </div>
         {#if networkFile && network.port !== networkFile.port}
           <p class="hint">Another peer port has to be opened in the firewall, and passed on by the router, like the one before.</p>

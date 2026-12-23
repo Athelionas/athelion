@@ -289,6 +289,9 @@ pub(crate) struct Dht {
     socket: Arc<UdpSocket>,
     /// Takes the datagrams on this socket that are not the DHT's.
     utp: Option<Arc<Utp>>,
+    /// Takes those of WebRTC peers where uTP is not spoken, once the session has set it.
+    #[cfg(feature = "webrtc")]
+    pub(crate) webrtc: OnceLock<Arc<crate::webrtc::Endpoint>>,
     /// Whether this node is part of the IPv6 network.
     v6: bool,
     /// The node of the other network on this host, if there is one: its
@@ -343,6 +346,8 @@ impl Dht {
         let dht = Arc::new(Dht {
             socket,
             utp,
+            #[cfg(feature = "webrtc")]
+            webrtc: OnceLock::new(),
             v6,
             sibling: OnceLock::new(),
             id: Mutex::new(rand::random()),
@@ -371,6 +376,12 @@ impl Dht {
 
     fn id(&self) -> Id {
         *self.id.lock().expect("id lock")
+    }
+
+    /// This host's public address, as far as other nodes agree on it.
+    #[cfg_attr(not(feature = "webrtc"), allow(dead_code))]
+    pub(crate) fn external_address(&self) -> Option<IpAddr> {
+        self.external.lock().expect("external lock").adopted
     }
 
     /// Notes what a node said our address is. Once most of the latest
@@ -598,8 +609,16 @@ impl Dht {
     async fn take(&self, datagram: &[u8], from: SocketAddr) {
         // Every DHT packet is a dictionary; no uTP packet looks like one.
         if datagram.first() != Some(&b'd') {
-            if let Some(utp) = &self.utp {
-                utp.deliver(datagram, from);
+            match &self.utp {
+                Some(utp) => utp.deliver(datagram, from),
+                #[cfg(feature = "webrtc")]
+                None => {
+                    if let Some(webrtc) = self.webrtc.get().filter(|_| crate::webrtc::claims(datagram)) {
+                        webrtc.deliver(datagram, from);
+                    }
+                }
+                #[cfg(not(feature = "webrtc"))]
+                None => {}
             }
             return;
         }

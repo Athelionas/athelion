@@ -98,6 +98,12 @@ utp = true
 # Try uTP before TCP on outgoing connections. uTP gives way to other
 # traffic on the line, and is slower for it.
 utp_first = false
+# Meet peers over WebRTC as well: browsers and other WebTorrent clients.
+# They are introduced by the WebSocket trackers of a torrent (addresses
+# that begin with ws:// or wss://), which are contacted only with this
+# on, and they connect over the UDP port with the same number as the one
+# above. A torrent without such a tracker is not affected.
+webrtc = false
 # Peer connections for all torrents together. Each torrent uses at most 50.
 max_connections = 500
 # Also look for peers on the local network (multicast to 239.192.152.143,

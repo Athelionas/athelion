@@ -364,7 +364,7 @@
     [
       peer.outgoing ? 'We connected to this peer' : 'This peer connected to us',
       peer.encrypted ? 'obfuscated' : 'not obfuscated',
-      peer.utp ? 'over uTP' : 'over TCP',
+      peer.webrtc ? 'over WebRTC' : peer.utp ? 'over uTP' : 'over TCP',
       peer.choking_us ? 'not sending to us' : 'ready to send to us',
       peer.interested ? 'has pieces we need' : 'has nothing we need',
       peer.choking_them ? 'not served by us' : 'served by us',

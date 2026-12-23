@@ -3616,3 +3616,175 @@ async fn measure_a_download_from_several_peers() {
     let _ = std::fs::remove_dir_all(&seed_dir);
     let _ = std::fs::remove_dir_all(&leech_dir);
 }
+
+/// Peers over WebRTC data channels, introduced by a WebSocket tracker.
+#[cfg(feature = "webrtc")]
+mod webtorrent {
+    use std::collections::HashMap;
+
+    use futures_util::{SinkExt, StreamExt};
+    use serde_json::{Value, json};
+    use tokio::sync::mpsc;
+    use tokio_tungstenite::tungstenite::Message as Frame;
+
+    use super::*;
+
+    /// A WebSocket tracker as WebTorrent's: it passes each offer of an
+    /// announce to another peer of the swarm, and each answer to the peer
+    /// it is for. What it is told is kept in `announces`.
+    async fn spawn_tracker(announces: Arc<Mutex<Vec<Value>>>) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("ws://{}/announce", listener.local_addr().unwrap());
+        let swarm: Arc<Mutex<HashMap<String, mpsc::UnboundedSender<String>>>> = Arc::default();
+        tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let (announces, swarm) = (announces.clone(), swarm.clone());
+                tokio::spawn(async move {
+                    let Ok(socket) = tokio_tungstenite::accept_async(stream).await else { return };
+                    let (mut sink, mut frames) = socket.split();
+                    let (to_peer, mut for_peer) = mpsc::unbounded_channel::<String>();
+                    tokio::spawn(async move {
+                        while let Some(text) = for_peer.recv().await {
+                            if sink.send(Frame::text(text)).await.is_err() {
+                                return;
+                            }
+                        }
+                    });
+                    while let Some(Ok(frame)) = frames.next().await {
+                        let Frame::Text(text) = frame else { continue };
+                        let message: Value = serde_json::from_str(&text).unwrap();
+                        announces.lock().unwrap().push(message.clone());
+                        let from = message["peer_id"].as_str().unwrap().to_owned();
+                        let info_hash = message["info_hash"].clone();
+                        let mut swarm = swarm.lock().unwrap();
+                        if let Some(answer) = message.get("answer") {
+                            let passed =
+                                json!({ "action": "announce", "answer": answer, "offer_id": message["offer_id"], "peer_id": from, "info_hash": info_hash });
+                            let _ = swarm[message["to_peer_id"].as_str().unwrap()].send(passed.to_string());
+                            continue;
+                        }
+                        match message["event"].as_str() {
+                            Some("stopped") => drop(swarm.remove(&from)),
+                            _ => drop(swarm.insert(from.clone(), to_peer.clone())),
+                        }
+                        let reply = json!({ "action": "announce", "interval": 120, "info_hash": info_hash, "complete": 1, "incomplete": swarm.len() - 1 });
+                        let _ = to_peer.send(reply.to_string());
+                        let others = swarm.iter().filter(|(peer, _)| **peer != from);
+                        for (offer, (_, other)) in message["offers"].as_array().into_iter().flatten().zip(others) {
+                            let passed = json!({ "action": "announce", "offer": offer["offer"], "offer_id": offer["offer_id"], "peer_id": from, "info_hash": info_hash });
+                            let _ = other.send(passed.to_string());
+                        }
+                    }
+                });
+            }
+        });
+        address
+    }
+
+    fn settings(webrtc: bool) -> Settings {
+        let mut it = Settings::default();
+        it.policy = Policy::default().with_private_addresses(true);
+        it.webrtc = webrtc;
+        it
+    }
+
+    /// A session downloads a torrent from another that it knows of
+    /// through a WebSocket tracker alone: over a data channel, in both
+    /// directions of offering, and the tracker is told when it stops.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn downloads_over_webrtc_from_a_peer_a_websocket_tracker_introduces() {
+        let data = payload();
+        let announces = Arc::new(Mutex::new(Vec::new()));
+        let tracker = spawn_tracker(announces.clone()).await;
+        let meta = Metainfo::from_bytes(&build_torrent(&data, Some(&tracker))).unwrap();
+        let (seed_dir, leech_dir) = (temp_dir("webrtc-seed"), temp_dir("webrtc-leech"));
+        let (seeding, seed) = seeding_session(&seed_dir, &data, &meta, settings(true)).await;
+        eventually("the seeding session has announced", || !announces.lock().unwrap().is_empty()).await;
+        assert_eq!(announces.lock().unwrap()[0]["event"], "started");
+        assert_eq!(announces.lock().unwrap()[0]["numwant"], 0, "one that has everything offers no connections");
+
+        let leeching = Session::bind("127.0.0.1:0".parse().unwrap(), settings(true)).await.unwrap();
+        // Slowly at first, so that the connection can be looked at.
+        leeching.set_rate_limits(48 * 1024, 0);
+        let mut leech = start(&leeching, &meta, &leech_dir, Vec::new());
+        let mut peers = Vec::new();
+        for _ in 0..500 {
+            peers = leech.peers().await;
+            if !peers.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(peers.len(), 1, "{peers:?}");
+        assert!(peers[0].webrtc && peers[0].outgoing && !peers[0].utp && !peers[0].encrypted, "{peers:?}");
+        assert_eq!(peers[0].addr.port(), seeding.port(), "a data channel runs over the session's UDP port");
+        let peers = seed.peers().await;
+        assert!(peers.len() == 1 && peers[0].webrtc && !peers[0].outgoing, "{peers:?}");
+        assert_eq!(peers[0].addr.port(), leeching.port());
+        let trackers = leech.trackers().await;
+        assert_eq!((trackers[0].state, trackers[0].seeders, trackers[0].peers), (TrackerState::Working, Some(1), Some(1)), "{trackers:?}");
+
+        leeching.set_rate_limits(0, 0);
+        complete(&mut leech).await;
+        assert_eq!(std::fs::read(leech_dir.join("pack/a.bin")).unwrap(), data[..FIRST_FILE]);
+        assert_eq!(std::fs::read(leech_dir.join("pack/b.bin")).unwrap(), data[FIRST_FILE..]);
+
+        let told = |event: &str| announces.lock().unwrap().iter().filter(|message| message["event"] == event).count();
+        eventually("the tracker is told of the completion", || told("completed") == 1).await;
+        leech.stop().await;
+        seed.stop().await;
+        eventually("the tracker is told that both stopped", || told("stopped") == 2).await;
+        let _ = std::fs::remove_dir_all(&seed_dir);
+        let _ = std::fs::remove_dir_all(&leech_dir);
+    }
+
+    /// A magnet link that names a WebSocket tracker alone gets its
+    /// metadata from the peer met there, and then the data, over the
+    /// same data channel.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn fetches_the_metadata_of_a_link_over_webrtc() {
+        let data = payload();
+        let announces = Arc::new(Mutex::new(Vec::new()));
+        let tracker = spawn_tracker(announces.clone()).await;
+        let meta = Metainfo::from_bytes(&build_torrent(&data, Some(&tracker))).unwrap();
+        let (seed_dir, leech_dir) = (temp_dir("webrtc-link-seed"), temp_dir("webrtc-link-leech"));
+        let (_seeding, seed) = seeding_session(&seed_dir, &data, &meta, settings(true)).await;
+        eventually("the seeding session has announced", || !announces.lock().unwrap().is_empty()).await;
+
+        let hash: String = meta.info_hash.iter().map(|byte| format!("{byte:02x}")).collect();
+        let link = format!("magnet:?xt=urn:btih:{hash}&tr={}", tracker.replace(':', "%3A").replace('/', "%2F"));
+        let leeching = Session::bind("127.0.0.1:0".parse().unwrap(), settings(true)).await.unwrap();
+        let mut leech = leeching.add_magnet(link.parse().unwrap(), Options::new(leech_dir.clone())).unwrap();
+        complete(&mut leech).await;
+        assert_eq!(std::fs::read(leech_dir.join("pack/a.bin")).unwrap(), data[..FIRST_FILE]);
+        assert_eq!(std::fs::read(leech_dir.join("pack/b.bin")).unwrap(), data[FIRST_FILE..]);
+        // While the metadata was looked for the tracker heard no size.
+        let lefts: Vec<u64> = announces.lock().unwrap().iter().skip(1).filter_map(|message| message["left"].as_u64()).collect();
+        assert_eq!(lefts.first(), Some(&1), "{lefts:?}");
+        leech.stop().await;
+        seed.stop().await;
+        let _ = std::fs::remove_dir_all(&seed_dir);
+        let _ = std::fs::remove_dir_all(&leech_dir);
+    }
+
+    /// Without the setting a WebSocket tracker is not contacted, and the
+    /// list of trackers says why.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn leaves_websocket_trackers_alone_unless_asked() {
+        let data = payload();
+        let announces = Arc::new(Mutex::new(Vec::new()));
+        let tracker = spawn_tracker(announces.clone()).await;
+        let meta = Metainfo::from_bytes(&build_torrent(&data, Some(&tracker))).unwrap();
+        let dir = temp_dir("webrtc-off");
+        let session = Session::bind("127.0.0.1:0".parse().unwrap(), settings(false)).await.unwrap();
+        let torrent = start(&session, &meta, &dir, Vec::new());
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let trackers = torrent.trackers().await;
+        assert_eq!(trackers[0].state, TrackerState::Failed, "{trackers:?}");
+        assert!(trackers[0].error.as_deref().unwrap().contains("WebRTC"), "{trackers:?}");
+        assert!(announces.lock().unwrap().is_empty());
+        torrent.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

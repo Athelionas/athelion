@@ -14,6 +14,9 @@ pub(super) struct Tier {
     status: Arc<Mutex<Vec<TrackerInfo>>>,
     /// Ends the tier's announce task, passing the trackers still in use.
     retire: oneshot::Sender<HashSet<String>>,
+    /// The tasks of the tier's WebSocket trackers end when this is dropped.
+    #[cfg(feature = "webrtc")]
+    _signalling: Vec<oneshot::Sender<()>>,
 }
 
 /// Requests that are not to be served although they are still queued.
@@ -122,6 +125,7 @@ pub(super) struct Peer {
     other: bool,
     encrypted: bool,
     utp: bool,
+    webrtc: bool,
     /// Whether the fast extension (BEP 6) is in use with this peer.
     fast: bool,
     /// Requests the peer rejected since it last sent data.
@@ -329,7 +333,7 @@ pub(super) async fn run(
         left: AtomicU64::new(0),
         downloaded: AtomicU64::new(0),
         uploaded: AtomicU64::new(0),
-        reannounce: Notify::new(),
+        reannounce: Arc::default(),
     });
 
     let pieces_done = have.count_ones();
@@ -463,8 +467,28 @@ impl Actor {
         self.satisfied.is_full()
     }
 
-    /// Applies a file selection: works out which pieces are still needed
-    /// and switches between downloading and seeding accordingly.
+    /// Starts a task for each WebSocket tracker of a new tier, if the
+    /// session meets peers over WebRTC. They end with what is returned.
+    #[cfg(feature = "webrtc")]
+    fn signal(&mut self, urls: &[String], status: &Arc<Mutex<Vec<TrackerInfo>>>) -> Vec<oneshot::Sender<()>> {
+        if self.shared.session.webrtc.is_none() {
+            return Vec::new();
+        }
+        let trackers = urls.iter().enumerate().filter(|(_, url)| tracker::is_websocket(url) && tracker::check_url(url).is_ok());
+        trackers
+            .map(|(at, url)| {
+                let (retire, retired) = oneshot::channel();
+                let shared = self.shared.clone();
+                let numbers = Box::new(move || [&shared.uploaded, &shared.downloaded, &shared.left].map(|number| number.load(Ordering::Relaxed)));
+                let (info_hash, session, reannounce) = (self.shared.info_hash, self.shared.session.clone(), self.shared.reannounce.clone());
+                let swarm = webtorrent::Swarm { info_hash, session, numbers, reannounce };
+                let (events, phase) = (self.events.clone(), self.phase.subscribe());
+                self.announcer.spawn(webtorrent::signal_loop(url.clone(), at, status.clone(), swarm, events, phase, retired));
+                retire
+            })
+            .collect()
+    }
+
     /// Replaces the tracker tiers, keeping the announce tasks of tiers
     /// that did not change.
     fn set_trackers(&mut self, tiers: Vec<Vec<String>>) {
@@ -487,7 +511,15 @@ impl Actor {
                         self.phase.subscribe(),
                         retired,
                     ));
-                    Tier { urls, status, retire }
+                    #[cfg(feature = "webrtc")]
+                    let _signalling = self.signal(&urls, &status);
+                    Tier {
+                        urls,
+                        status,
+                        retire,
+                        #[cfg(feature = "webrtc")]
+                        _signalling,
+                    }
                 }
             };
             self.tiers.push(tier);
@@ -619,6 +651,13 @@ impl Actor {
                     self.tasks.spawn(peer_task(addr, origin, slot, self.shared.clone(), self.events.clone()));
                 }
             }
+            #[cfg(feature = "webrtc")]
+            Event::Linked { addr, link, outgoing, slot } => {
+                let room = self.live.len() < MAX_PEERS && !(self.live.len() >= self.shared.session.share() && self.shared.session.contended());
+                if !self.is_turned_away(&addr.ip()) && room && self.live.insert(addr) {
+                    self.tasks.spawn(peer_task(addr, Origin::Linked(link, outgoing), slot, self.shared.clone(), self.events.clone()));
+                }
+            }
             Event::Adopted(mut kept) => {
                 let (addr, slot) = (kept.addr, kept.slot.take());
                 if let Some(slot) = slot
@@ -630,7 +669,7 @@ impl Actor {
                     self.tasks.spawn(peer_task(addr, Origin::Adopted(kept), slot, self.shared.clone(), self.events.clone()));
                 }
             }
-            Event::Connected { addr, peer_id, outgoing, other, encrypted, utp, fast, greeted, tx, uploaded, cancelled } => {
+            Event::Connected { addr, peer_id, outgoing, other, encrypted, utp, webrtc, fast, greeted, tx, uploaded, cancelled } => {
                 if self.is_duplicate(&peer_id) {
                     return Ok(()); // dropping `tx` ends the connection task
                 }
@@ -656,8 +695,10 @@ impl Actor {
                     other,
                     encrypted,
                     utp,
+                    webrtc,
                     client: None,
-                    listen: outgoing.then_some(addr),
+                    // Nothing listens at the address of a data channel.
+                    listen: outgoing.then_some(addr).filter(|_| !webrtc),
                     ext_metadata: None,
                     ext_pex: None,
                     ext_holepunch: None,
@@ -821,6 +862,7 @@ impl Actor {
                     outgoing: peer.outgoing,
                     encrypted: peer.encrypted,
                     utp: peer.utp,
+                    webrtc: peer.webrtc,
                     pieces: peer.has.count_ones(),
                     downloaded: peer.downloaded,
                     uploaded: peer.uploaded.load(Ordering::Relaxed),

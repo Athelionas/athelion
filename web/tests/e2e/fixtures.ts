@@ -62,7 +62,7 @@ export class Daemon {
       writeFileSync(
         config,
         `state_dir = "${this.dir}/state"\ndownload_dir = "${this.downloads}"\nallowed_dirs = ["${this.elsewhere}"]\n\n` +
-          `[api]\nlisten = "127.0.0.1:${apiPort}"\n\n[peers]\nlisten = "${options.peerHost ?? '127.0.0.1'}:${peerPort}"${options.localDiscovery ? '\nlocal_discovery = true' : ''}${options.portMapping ? `\nport_mapping = true\nport_mapping_gateway = "${options.portMapping}"` : ''}\n\n[dht]\n${options.dht ? `enabled = true\nbootstrap = ${JSON.stringify(options.dht)}` : 'enabled = false'}\n` +
+          `[api]\nlisten = "127.0.0.1:${apiPort}"\n\n[peers]\nlisten = "${options.peerHost ?? '127.0.0.1'}:${peerPort}"${options.localDiscovery ? '\nlocal_discovery = true' : ''}${options.webrtc ? '\nwebrtc = true' : ''}${options.portMapping ? `\nport_mapping = true\nport_mapping_gateway = "${options.portMapping}"` : ''}\n\n[dht]\n${options.dht ? `enabled = true\nbootstrap = ${JSON.stringify(options.dht)}` : 'enabled = false'}\n` +
           (options.privateAddresses ? '\n[trackers]\nallow_private_addresses = true\n' : ''),
       );
       if (attempt === 0) {
@@ -194,6 +194,8 @@ export interface DaemonOptions {
   localDiscovery?: boolean;
   /** A port mapping is asked for, by NAT-PMP, of the router at this address and port. */
   portMapping?: string;
+  /** Peers are met over WebRTC as well, through WebSocket trackers. */
+  webrtc?: boolean;
 }
 
 /** A page of a daemon other than the worker's, signed in, with its errors gathered. */

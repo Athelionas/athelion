@@ -48,12 +48,20 @@
 //!
 //! With the default [`session::Settings`] a session contacts only the
 //! trackers, web seeds and peers of its torrents, and tells them which
-//! torrents it has. The DHT, local discovery and port mapping are off
-//! until the settings turn them on. The DHT joins through the hosts its
+//! torrents it has. The DHT, local discovery, port mapping and peers over
+//! WebRTC are off until the settings turn them on. The DHT joins through the hosts its
 //! [`dht::Config`] names; those of [`dht::Config::public_bootstrap`] are
 //! run by third parties and learn this host's address. Trackers on private and loopback
 //! addresses are refused unless [`tracker::Policy`] allows them, so that a
 //! torrent file cannot make the host call services on its own network.
+//!
+//! # Features
+//!
+//! `webrtc` (on by default): peers over WebRTC data channels, which
+//! WebSocket trackers introduce, as browsers and other WebTorrent clients
+//! speak; see [`session::Settings::webrtc`]. It brings in a WebRTC
+//! implementation with many crates of its own. Without it the setting
+//! does nothing and such trackers are left alone.
 
 #![warn(missing_docs)]
 
@@ -78,4 +86,6 @@ pub mod torrent;
 pub mod tracker;
 mod upnp;
 mod utp;
+#[cfg(feature = "webrtc")]
+mod webrtc;
 pub mod wire;

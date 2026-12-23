@@ -104,6 +104,17 @@ default: it changes the router's configuration and exposes the port to the
 Internet, which on a managed network is a decision for whoever is
 responsible for that network.
 
+With `webrtc = true` the daemon also meets peers over WebRTC: browsers and
+other WebTorrent clients, which the WebSocket trackers of a torrent
+(`ws://` and `wss://` addresses) introduce. These connections use the UDP
+port with the same number as the peer port, which is open already where
+uTP or the DHT is in use; no other port is needed. The option is off by
+default: with it, such trackers are contacted and learn this host's
+address like any other tracker, and the peers they introduce are sent
+connectivity checks at the addresses they name, as far as the address
+policy allows those. Behind a router the daemon tells peers the public
+address that the DHT's nodes see, so the DHT should be on there.
+
 With `local_discovery = true`, UDP port 6771 (IPv4 and IPv6) must accept datagrams from the
 local network as well; it is not to be forwarded on the router. The option
 is off by default because it shows every host on that network which
@@ -189,7 +200,7 @@ podman run -d --name athelion --systemd=always \
   -p 127.0.0.1:8080:8080 -p 6881:6881 -p 6881:6881/udp \
   -v athelion-data:/var/lib/athelion -v "$PWD/packaging/arch:/pkg:ro" \
   docker.io/library/archlinux:latest /sbin/init
-podman exec athelion pacman -U --noconfirm /pkg/athelion-0.8.1-1-x86_64.pkg.tar.zst
+podman exec athelion pacman -U --noconfirm /pkg/athelion-0.9.0-1-x86_64.pkg.tar.zst
 podman exec athelion sed -i 's/^listen = "127.0.0.1:8080"/listen = "0.0.0.0:8080"/' /etc/athelion/config.toml
 podman exec -it athelion runuser -u athelion -- athelion-daemon set-password
 podman exec athelion systemctl enable --now athelion

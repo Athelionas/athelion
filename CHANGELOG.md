@@ -6,6 +6,38 @@ Changes that are not released yet are collected under "Unreleased".
 
 ## Unreleased
 
+## 0.9.0
+
+### Added
+
+- Peers in browsers: with `[peers] webrtc = true`, or "WebRTC peers" in
+  the settings, the daemon meets peers over WebRTC data channels, as
+  WebTorrent clients and browsers speak. They are introduced by the
+  WebSocket trackers of a torrent (`ws://` and `wss://` addresses), which
+  were left alone until now and still are with the option off, as it is
+  by default. The connections use the UDP port with the same number as
+  the peer port, beside uTP and the DHT, so no other port has to be
+  opened. Addresses that such peers name are held to the address policy
+  like all others, names among them are not looked up, and an address of
+  this host on a private network is not told to them. Behind a router,
+  peers are told the public address the DHT's nodes see, with the port
+  that is passed on. A magnet link gets its metadata from such peers too.
+  `athelion download` takes `--webrtc` and counts the peers it has over
+  WebRTC.
+- The list of peers says of a connection that it runs over WebRTC, and the
+  API's peers carry `webrtc`.
+- In the library: `session::Settings::webrtc`, `torrent::PeerInfo::webrtc`,
+  and the `webrtc` feature, on by default, which a build can leave out
+  together with the WebRTC implementation it brings in.
+
+### Changed
+
+- `tracker::check_url` accepts the addresses of WebSocket trackers where
+  the library is built with its `webrtc` feature. A torrent's tracker of
+  that kind is shown as not used while WebRTC peers are switched off.
+- The build takes about seventy more crates, those of the WebRTC
+  implementation (`rtc`), which a package build fetches like the others.
+
 ## 0.8.1
 
 ### Changed

@@ -104,9 +104,13 @@ pub(crate) async fn fetch(
     let hashes = magnet.hashes;
     let (found, mut discovered) = mpsc::channel::<Vec<SocketAddr>>(64);
     let mut discovery = JoinSet::new();
-    for url in magnet.trackers.clone() {
+    for url in magnet.trackers.iter().filter(|url| !tracker::is_websocket(url)).cloned() {
         discovery.spawn(announce(url, info_hash, session.clone(), found.clone()));
     }
+    // The link's WebSocket trackers introduce peers over WebRTC, where
+    // the session meets such: they arrive in `inbox`, connected.
+    #[cfg(feature = "webrtc")]
+    let _signalling = crate::torrent::signal_for_link(&magnet.trackers, info_hash, session, events);
     for dht in session.dhts() {
         let (found, port) = (found.clone(), session.public_port());
         discovery.spawn(async move {
@@ -238,6 +242,14 @@ pub(crate) async fn fetch(
                         (None, addr, report(addr, attempt), slot)
                     });
                 }
+                #[cfg(feature = "webrtc")]
+                Event::Linked { addr, link, outgoing, slot } if active.len() < MAX_CONNECTIONS * 2 => {
+                    let (session, verified) = (session.clone(), verified.clone());
+                    active.spawn(async move {
+                        let attempt = timeout(PEER_TIMEOUT, from_peer(addr, Origin::Linked(link, outgoing), info_hash, hashes, v2, &session, &verified)).await;
+                        (None, addr, report(addr, attempt), slot)
+                    });
+                }
                 // Heard on the local network: the address policy is for
                 // what others tell us of the Internet, not for these.
                 Event::LocalPeers(addrs) => {
@@ -306,6 +318,10 @@ enum Origin {
     /// Accepted by the session, which already read the peer's handshake:
     /// with the peer's id and whether it speaks the fast extension.
     Incoming(Box<Link>, [u8; 20], bool),
+    /// Open and not greeted by either side, as a WebRTC data channel is;
+    /// and whether opening it was our doing.
+    #[cfg(feature = "webrtc")]
+    Linked(Box<Link>, bool),
 }
 
 /// Asks a peer for the hashes of the pieces of every file that has more
@@ -384,7 +400,12 @@ async fn from_peer(
     // The handshake is that of a download, so that the connection can go
     // on to be one.
     let ours = Handshake { reserved: RESERVED, info_hash, peer_id: session.peer_id };
-    let outgoing = matches!(origin, Origin::Outgoing);
+    let outgoing = match &origin {
+        Origin::Outgoing => true,
+        Origin::Incoming(..) => false,
+        #[cfg(feature = "webrtc")]
+        Origin::Linked(_, outgoing) => *outgoing,
+    };
     let (mut link, peer_id, fast) = match origin {
         Origin::Outgoing => {
             let connecting = timeout(CONNECT_TIMEOUT, mse::connect(addr, &info_hash, session.encryption(), session.utp.as_ref(), false));
@@ -407,6 +428,24 @@ async fn from_peer(
         Origin::Incoming(mut stream, peer_id, fast) => {
             stream.writer.write_all(&ours.to_bytes()).await?;
             (stream, peer_id, fast)
+        }
+        // Both sides greet at once, whoever offered the connection.
+        #[cfg(feature = "webrtc")]
+        Origin::Linked(mut stream, _) => {
+            stream.writer.write_all(&ours.to_bytes()).await?;
+            let mut bytes = [0u8; HANDSHAKE_LEN];
+            timeout(CONNECT_TIMEOUT, stream.reader.read_exact(&mut bytes)).await.map_err(|_| PeerError::Timeout)??;
+            let theirs = Handshake::from_bytes(&bytes)?;
+            if theirs.info_hash != info_hash {
+                return Err(PeerError::InfoHashMismatch);
+            }
+            if theirs.peer_id == ours.peer_id {
+                return Err(PeerError::SelfConnection);
+            }
+            if !theirs.supports_extensions() {
+                return Err(PeerError::NoMetadata);
+            }
+            (stream, theirs.peer_id, theirs.supports_fast())
         }
     };
     let mut frame = Vec::new();

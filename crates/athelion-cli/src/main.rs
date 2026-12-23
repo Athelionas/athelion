@@ -27,6 +27,7 @@ const NO_DHT_FLAG: &str = "--no-dht";
 /// Also looks for peers on the local network, which shows every host
 /// there what is being downloaded.
 const LOCAL_FLAG: &str = "--local-discovery";
+const WEBRTC_FLAG: &str = "--webrtc";
 /// Asks the router of the local network to pass the port on (NAT-PMP, else UPnP).
 const MAP_FLAG: &str = "--port-mapping";
 /// Leaves uTP out, or tries it before TCP.
@@ -46,6 +47,7 @@ fn main() -> ExitCode {
     let use_dht = !args.iter().any(|a| a == NO_DHT_FLAG);
     let local_discovery = args.iter().any(|a| a == LOCAL_FLAG);
     let port_mapping = args.iter().any(|a| a == MAP_FLAG);
+    let webrtc = args.iter().any(|a| a == WEBRTC_FLAG);
     let utp = match (args.iter().any(|a| a == NO_UTP_FLAG), args.iter().any(|a| a == UTP_FIRST_FLAG)) {
         (true, _) => UtpMode::Off,
         (false, true) => UtpMode::First,
@@ -53,7 +55,9 @@ fn main() -> ExitCode {
     };
     let as_v2 = args.iter().any(|a| a == V2_FLAG);
     let keep_resume = !args.iter().any(|a| a == NO_RESUME_FLAG);
-    args.retain(|a| ![PRIVATE_FLAG, NO_DHT_FLAG, LOCAL_FLAG, MAP_FLAG, NO_UTP_FLAG, UTP_FIRST_FLAG, V2_FLAG, NO_RESUME_FLAG].contains(&a.as_str()));
+    args.retain(|a| {
+        ![PRIVATE_FLAG, NO_DHT_FLAG, LOCAL_FLAG, MAP_FLAG, WEBRTC_FLAG, NO_UTP_FLAG, UTP_FIRST_FLAG, V2_FLAG, NO_RESUME_FLAG].contains(&a.as_str())
+    });
     let mut listen = Some(DEFAULT_LISTEN.parse().expect("the default address is valid"));
     if let Some(at) = args.iter().position(|a| a == LISTEN_FLAG) {
         listen = args.get(at + 1).and_then(|address| address.parse::<SocketAddr>().ok());
@@ -73,6 +77,7 @@ fn main() -> ExitCode {
                 it.local_discovery = local_discovery;
                 it.port_mapping = port_mapping.then(athelion_core::session::PortMapping::default);
                 it.utp = utp;
+                it.webrtc = webrtc;
                 it
             };
             download(path, dir, peers, settings, listen, as_v2, keep_resume)
@@ -82,7 +87,7 @@ fn main() -> ExitCode {
         _ => {
             eprintln!("usage: athelion info [{V2_FLAG}] <file.torrent>");
             eprintln!(
-                "       athelion download [{PRIVATE_FLAG}] [{NO_DHT_FLAG}] [{LOCAL_FLAG}] [{MAP_FLAG}] [{NO_RESUME_FLAG}] [{LISTEN_FLAG} <address:port>] <file.torrent | magnet-link> <directory> [peer-address...]"
+                "       athelion download [{PRIVATE_FLAG}] [{NO_DHT_FLAG}] [{LOCAL_FLAG}] [{MAP_FLAG}] [{WEBRTC_FLAG}] [{NO_RESUME_FLAG}] [{LISTEN_FLAG} <address:port>] <file.torrent | magnet-link> <directory> [peer-address...]"
             );
             eprintln!(
                 "       athelion create [--private] [--format <v1 | v2 | hybrid>] [--piece-length <KiB>] [--tracker <address>]... [--web-seed <address>]..."
@@ -263,14 +268,18 @@ async fn download(path: &str, dir: &str, peers: &[&str], settings: Settings, lis
                     State::Checking => println!("checking existing data"),
                     State::Error => return Err(p.error.unwrap_or_default().into()),
                     State::Downloading => println!(
-                        "{:5.1}%  {}/{} pieces  down {:6.2} MiB/s  up {:6.2} MiB/s  {} peers, {} over uTP",
+                        "{:5.1}%  {}/{} pieces  down {:6.2} MiB/s  up {:6.2} MiB/s  {} peers, {}",
                         p.bytes_done as f64 * 100.0 / p.bytes_total as f64,
                         p.pieces_done,
                         p.pieces_total,
                         rate(p.bytes_done, previous.0),
                         rate(p.uploaded, previous.1),
                         p.peers,
-                        torrent.peers().await.iter().filter(|peer| peer.utp).count(),
+                        {
+                            let peers = torrent.peers().await;
+                            let over = |webrtc: bool| peers.iter().filter(|peer| if webrtc { peer.webrtc } else { peer.utp }).count();
+                            format!("{} over uTP, {} over WebRTC", over(false), over(true))
+                        },
                     ),
                     State::Seeding => println!(
                         "seeding  up {:6.2} MiB/s  {} bytes uploaded  {} peers",

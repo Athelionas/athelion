@@ -8,6 +8,10 @@ mod actor;
 mod announce;
 mod peer;
 mod webseed;
+#[cfg(feature = "webrtc")]
+mod webtorrent;
+#[cfg(feature = "webrtc")]
+pub(crate) use webtorrent::for_link as signal_for_link;
 
 pub(crate) use actor::*;
 use announce::*;
@@ -324,6 +328,9 @@ pub struct PeerInfo {
     pub encrypted: bool,
     /// Whether the connection runs over uTP rather than TCP.
     pub utp: bool,
+    /// Whether the connection is a WebRTC data channel: the address is
+    /// then the one its datagrams go to, and nothing listens there.
+    pub webrtc: bool,
     /// Pieces the peer has.
     pub pieces: u32,
     /// Payload bytes received from and sent to the peer on this connection.
@@ -829,7 +836,7 @@ struct Shared {
     downloaded: AtomicU64,
     uploaded: AtomicU64,
     /// Wakes the announce tasks for an early announce.
-    reannounce: Notify,
+    reannounce: Arc<Notify>,
 }
 
 pub(crate) enum Event {
@@ -851,6 +858,16 @@ pub(crate) enum Event {
         fast: bool,
         slot: OwnedSemaphorePermit,
     },
+    /// A connection that a WebSocket tracker arranged and that is open:
+    /// neither side has greeted the other yet.
+    #[cfg(feature = "webrtc")]
+    Linked {
+        addr: SocketAddr,
+        link: Box<Link>,
+        /// Whether the offer was ours.
+        outgoing: bool,
+        slot: OwnedSemaphorePermit,
+    },
     /// The connection a magnet link's metadata came over, to go on with.
     Adopted(Box<metadata::Kept>),
     Connected {
@@ -861,6 +878,7 @@ pub(crate) enum Event {
         other: bool,
         encrypted: bool,
         utp: bool,
+        webrtc: bool,
         fast: bool,
         /// Whether it was told already what we have: an adopted connection.
         greeted: bool,

@@ -112,6 +112,8 @@ export interface Peer {
   encrypted: boolean;
   /** Whether the connection runs over uTP rather than TCP. */
   utp: boolean;
+  /** Whether the connection is a WebRTC data channel, as a browser's is. */
+  webrtc: boolean;
   /** Share of the torrent the peer has, from 0 to 1. */
   progress: number;
   downloaded: number;
@@ -221,6 +223,8 @@ export interface Network {
   local_discovery: boolean;
   port_mapping: boolean;
   dht: boolean;
+  /** Whether peers are met over WebRTC as well, through WebSocket trackers. */
+  webrtc: boolean;
   /** The port peers connect to. */
   port: number;
 }

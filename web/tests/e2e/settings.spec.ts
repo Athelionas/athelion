@@ -1097,11 +1097,12 @@ test.describe('network', () => {
     });
     let dialog = await open(app);
     let section = part(dialog, 'Network');
-    const boxes = { dht: /^\s*DHT/, local_discovery: /^\s*Local discovery/, port_mapping: /^\s*Port mapping/ } as const;
+    const boxes = { dht: /^\s*DHT/, local_discovery: /^\s*Local discovery/, port_mapping: /^\s*Port mapping/, webrtc: /^\s*WebRTC peers/ } as const;
     for (const caption of Object.values(boxes)) await expect(field(section, caption)).not.toBeChecked();
     await expect(section.locator('.checks')).toContainText('finds peers without a tracker; needed for most magnet links');
     await expect(section.locator('.checks')).toContainText('hosts on the local network see which torrents are here');
     await expect(section.locator('.checks')).toContainText('asks the router (NAT-PMP or UPnP) to pass the peer port on');
+    await expect(section.locator('.checks')).toContainText('meets browsers and other WebTorrent clients through the WebSocket trackers of a torrent');
     for (const [key, caption] of Object.entries(boxes)) {
       await field(section, caption).check();
       await save(section).click();
@@ -1110,7 +1111,7 @@ test.describe('network', () => {
     }
     for (const caption of Object.values(boxes)) await field(section, caption).check();
     await save(section).click();
-    await expect.poll(() => puts.at(-1)).toEqual({ ...real.file, dht: true, local_discovery: true, port_mapping: true });
+    await expect.poll(() => puts.at(-1)).toEqual({ ...real.file, dht: true, local_discovery: true, port_mapping: true, webrtc: true });
     await expect(note(section)).toContainText('DHT off.');
     await look(app, 'network-all-on', section.locator('.checks'), 'center');
     await close(app);
@@ -1120,7 +1121,7 @@ test.describe('network', () => {
     for (const caption of Object.values(boxes)) await expect(field(section, caption)).toBeChecked();
     await field(section, boxes.dht).uncheck();
     await save(section).click();
-    await expect.poll(() => puts.at(-1)).toEqual({ ...real.file, dht: false, local_discovery: true, port_mapping: true });
+    await expect.poll(() => puts.at(-1)).toEqual({ ...real.file, dht: false, local_discovery: true, port_mapping: true, webrtc: true });
     await section.getByRole('button', { name: "Use the file's" }).click();
     for (const caption of Object.values(boxes)) await expect(field(section, caption)).not.toBeChecked();
     await expect(section.getByRole('button', { name: "Use the file's" })).toHaveCount(0);

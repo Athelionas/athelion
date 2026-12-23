@@ -104,6 +104,14 @@ pub struct Settings {
     pub encryption: Encryption,
     /// Whether uTP (BEP 29) is spoken beside TCP; see [`UtpMode`].
     pub utp: UtpMode,
+    /// Whether peers are met over WebRTC data channels as well, which is
+    /// how browsers and other WebTorrent clients take part in a swarm.
+    /// Such peers are introduced by the WebSocket trackers (`ws` and
+    /// `wss` addresses) of a torrent, to which this host's address is
+    /// then told as it is to other trackers; without them nothing
+    /// changes. The connections use the UDP port with the same number as
+    /// the TCP port. It needs the crate's `webrtc` feature.
+    pub webrtc: bool,
     /// Peer connections for all torrents together, counting those still
     /// being set up. Each torrent has its own, smaller limit as well.
     pub max_connections: usize,
@@ -150,6 +158,7 @@ impl Default for Settings {
             peer_limit_up: 0,
             encryption: Encryption::default(),
             utp: UtpMode::default(),
+            webrtc: false,
             max_connections: DEFAULT_MAX_CONNECTIONS,
             also_listen: None,
             reserve_space: false,
@@ -170,6 +179,9 @@ pub(crate) struct Inner {
     /// The node in the IPv6 DHT, when listening on an IPv6 address.
     pub(crate) dht6: Option<Arc<Dht>>,
     pub(crate) utp: Option<Arc<Utp>>,
+    /// Connections to WebRTC peers, where the settings ask for them.
+    #[cfg(feature = "webrtc")]
+    pub(crate) webrtc: Option<Arc<crate::webrtc::Endpoint>>,
     pub(crate) lsd: Option<Arc<Lsd>>,
     /// The public port a router maps to ours; zero if there is none.
     mapped_port: Arc<AtomicU16>,
@@ -492,18 +504,22 @@ impl Session {
         };
         let v6 = [Some(addr.ip()), settings.also_listen].into_iter().flatten().find(IpAddr::is_ipv6);
         let use_utp = settings.utp != UtpMode::Off;
-        let (udp4, udp6) = match (&settings.dht, use_utp) {
+        let use_webrtc = settings.webrtc && cfg!(feature = "webrtc");
+        if settings.webrtc && !use_webrtc {
+            warn!("WebRTC peers are asked for, but this build is without them");
+        }
+        let (udp4, udp6) = match (&settings.dht, use_utp || use_webrtc) {
             (None, false) => (None, None),
             (Some(_), _) => {
                 let udp6 = v6.map(|ip| dht::bind(SocketAddr::new(ip, port))).transpose()?.map(Arc::new);
                 (Some(Arc::new(dht::bind((v4, port).into())?)), udp6)
             }
-            // uTP alone is an extra: without the port the session still works.
+            // uTP and WebRTC are extras: without the port the session still works.
             (None, true) => {
                 let bind = |addr: SocketAddr| match dht::bind(addr) {
                     Ok(socket) => Some(Arc::new(socket)),
                     Err(error) => {
-                        warn!(%error, %addr, "uTP is not available");
+                        warn!(%error, %addr, "the UDP port is not available: no uTP and no WebRTC peers there");
                         None
                     }
                 };
@@ -516,6 +532,20 @@ impl Session {
                 (Some(utp), Some(incoming))
             }
             false => (None, None),
+        };
+        #[cfg(feature = "webrtc")]
+        let webrtc = (use_webrtc && (udp4.is_some() || udp6.is_some())).then(|| {
+            let endpoint = crate::webrtc::Endpoint::new(udp4.clone(), udp6.clone(), policy.allow_private_addresses);
+            if let Some(utp) = &utp {
+                let _ = utp.webrtc.set(endpoint.clone());
+            }
+            endpoint
+        });
+        #[cfg(feature = "webrtc")]
+        let alone = match (&webrtc, &settings.dht, &utp) {
+            // Nothing else reads the sockets then.
+            (Some(endpoint), None, None) => udp4.iter().chain(&udp6).map(|socket| endpoint.serve(socket.clone())).collect(),
+            _ => Vec::new(),
         };
         let (dht, dht6, mut tasks) = match (settings.dht, &utp) {
             (Some(config), _) => {
@@ -535,6 +565,13 @@ impl Session {
             (None, Some(utp)) => (None, None, udp4.into_iter().chain(udp6).map(|socket| utp.serve(socket)).collect()),
             (None, None) => (None, None, Vec::new()),
         };
+        #[cfg(feature = "webrtc")]
+        if let Some(endpoint) = &webrtc {
+            for dht in dht.iter().chain(&dht6) {
+                let _ = dht.webrtc.set(endpoint.clone());
+            }
+            tasks.extend(alone);
+        }
         // Local discovery is an extra: without it the session still works.
         let lsd = match settings.local_discovery {
             true => match Lsd::start(port, &settings.local_discovery_interfaces).await {
@@ -565,6 +602,8 @@ impl Session {
             dht,
             dht6,
             utp,
+            #[cfg(feature = "webrtc")]
+            webrtc,
             lsd,
             mapped_port,
             reached: Reached::default(),
@@ -590,6 +629,20 @@ impl Session {
             // Banned addresses get no answer over uTP either.
             let session = Arc::downgrade(&inner);
             let _ = utp.refused.set(Box::new(move |ip| session.upgrade().is_none_or(|session| session.is_banned(&ip))));
+        }
+        #[cfg(feature = "webrtc")]
+        if let Some(webrtc) = &inner.webrtc {
+            let session = Arc::downgrade(&inner);
+            let _ = webrtc.refused.set(Box::new(move |ip| session.upgrade().is_none_or(|session| session.is_banned(&ip))));
+            // Behind a router, peers reach this host where the DHT's
+            // nodes see it, at the port that is passed on.
+            let session = Arc::downgrade(&inner);
+            let outside = move || {
+                let session = session.upgrade()?;
+                let address = session.dht.as_ref()?.external_address()?;
+                Some(SocketAddr::new(address, session.public_port()))
+            };
+            let _ = webrtc.public.set(Box::new(outside));
         }
         for listener in std::iter::once(listener).chain(second) {
             tasks.push(tokio::spawn(accept_loop(listener, inner.clone())));

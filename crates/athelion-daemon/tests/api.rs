@@ -958,7 +958,7 @@ async fn changes_network_settings_through_the_api() {
     // As the configuration file has them, until something is chosen.
     let file = serde_json::json!({
         "encryption": "prefer", "utp": true, "utp_first": false, "max_connections": 500,
-        "local_discovery": false, "port_mapping": false, "dht": true, "port": 6881,
+        "local_discovery": false, "port_mapping": false, "dht": true, "webrtc": false, "port": 6881,
     });
     let shown = daemon.json("/settings/network", cookie).await;
     assert_eq!(shown, serde_json::json!({ "settings": file, "file": file, "chosen": false, "restarting": false }));
@@ -980,9 +980,11 @@ async fn changes_network_settings_through_the_api() {
     wanted["port"] = 6881.into();
     assert_eq!(daemon.db.network().unwrap(), None);
 
-    // What an earlier version sent, without a port, keeps the port.
+    // What an earlier version sent, without a port and without what
+    // came later, keeps the port and leaves the rest off.
     let mut older = file.clone();
     older.as_object_mut().unwrap().remove("port");
+    older.as_object_mut().unwrap().remove("webrtc");
     let same: serde_json::Value = serde_json::from_slice(&put(older).await.bytes().await.unwrap()).unwrap();
     assert_eq!(same, serde_json::json!({ "restarting": false }));
 

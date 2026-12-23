@@ -277,6 +277,9 @@ pub(crate) struct Utp {
     pub(crate) first: std::sync::atomic::AtomicBool,
     /// Says which addresses get no answer at all, once the session has set it.
     pub(crate) refused: OnceLock<Box<dyn Fn(IpAddr) -> bool + Send + Sync>>,
+    /// Where the datagrams of WebRTC peers go, which come to the same sockets.
+    #[cfg(feature = "webrtc")]
+    pub(crate) webrtc: OnceLock<Arc<crate::webrtc::Endpoint>>,
     /// Connections by the peer's address and the identifier it sends to.
     connections: Mutex<HashMap<Key, mpsc::Sender<Packet>>>,
     accepted: mpsc::Sender<(Stream, SocketAddr)>,
@@ -310,7 +313,18 @@ impl Utp {
         };
         let (offload4, offload6) = (offload(&v4), offload(&v6));
         (
-            Arc::new(Utp { v4, v6, offload4, offload6, first: first.into(), refused: OnceLock::new(), connections: Mutex::new(HashMap::new()), accepted }),
+            Arc::new(Utp {
+                v4,
+                v6,
+                offload4,
+                offload6,
+                first: first.into(),
+                refused: OnceLock::new(),
+                #[cfg(feature = "webrtc")]
+                webrtc: OnceLock::new(),
+                connections: Mutex::new(HashMap::new()),
+                accepted,
+            }),
             incoming,
         )
     }
@@ -358,6 +372,10 @@ impl Utp {
 
     /// Takes a datagram received on one of the sockets.
     pub(crate) fn deliver(self: &Arc<Self>, data: &[u8], from: SocketAddr) {
+        #[cfg(feature = "webrtc")]
+        if let Some(webrtc) = self.webrtc.get().filter(|_| crate::webrtc::claims(data)) {
+            return webrtc.deliver(data, from);
+        }
         let Some(packet) = decode(data) else { return };
         let mut connections = self.connections.lock().expect("utp lock");
         if let Some(connection) = connections.get(&(from, packet.header.connection)) {

@@ -92,13 +92,22 @@ pub struct Scrape {
 /// Longest tracker URL accepted from a user.
 const MAX_URL_LENGTH: usize = 2048;
 
-/// Whether `url` is a tracker address this client can announce to.
+/// Whether `url` is the address of a WebSocket tracker, which introduces
+/// peers over WebRTC and returns no addresses.
+pub(crate) fn is_websocket(url: &str) -> bool {
+    Url::parse(url).is_ok_and(|parsed| matches!(parsed.scheme(), "ws" | "wss"))
+}
+
+/// Whether `url` is a tracker address this client can announce to. That
+/// of a WebSocket tracker is one if the crate is built with its `webrtc`
+/// feature; a session uses it only where its settings ask for such peers.
 pub fn check_url(url: &str) -> Result<(), Error> {
     let parsed = Url::parse(url).map_err(|_| Error::UnsupportedUrl)?;
-    if matches!(parsed.scheme(), "ws" | "wss") {
+    let websocket = matches!(parsed.scheme(), "ws" | "wss");
+    if websocket && !cfg!(feature = "webrtc") {
         return Err(Error::WebSocket);
     }
-    let supported = matches!(parsed.scheme(), "http" | "https" | "udp");
+    let supported = websocket || matches!(parsed.scheme(), "http" | "https" | "udp");
     let plain = parsed.username().is_empty() && parsed.password().is_none();
     match supported && plain && parsed.host_str().is_some() && url.len() <= MAX_URL_LENGTH {
         true => Ok(()),
@@ -110,12 +119,13 @@ pub fn check_url(url: &str) -> Result<(), Error> {
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// The URL does not parse, has a scheme other than `http`, `https` or `udp`, carries credentials, has no
-    /// host or is too long.
+    /// The URL does not parse, has a scheme that is not a tracker's (`http`, `https`, `udp`, `ws`, `wss`),
+    /// carries credentials, has no host or is too long.
     #[error("unsupported tracker URL")]
     UnsupportedUrl,
-    /// Such trackers introduce peers that speak WebRTC, as browsers do.
-    #[error("not used: WebSocket trackers are for peers in browsers (WebTorrent), which this client cannot connect to")]
+    /// Such trackers introduce peers that speak WebRTC, as browsers do,
+    /// and the session does not meet such peers.
+    #[error("not used: WebSocket trackers introduce peers over WebRTC (WebTorrent), which is switched off")]
     WebSocket,
     /// The tracker's address, or one it redirects to, is not public and the [`Policy`] forbids such addresses.
     #[error("tracker address is not public and the policy forbids it")]
@@ -747,7 +757,7 @@ mod tests {
         // Three are as long as one IPv6 peer, but make no address of one.
         let peers = udp_peers(true, &v4[..18]).unwrap();
         assert_eq!((peers.len(), peers[2]), (3, "192.0.2.3:6881".parse().unwrap()));
-        assert_eq!(udp_peers(true, &[]).unwrap(), []);
+        assert_eq!(udp_peers(true, &[]).unwrap(), Vec::<SocketAddr>::new());
         // Over IPv4 there is one reading only, and a ragged list is refused either way.
         assert_eq!(udp_peers(false, &v4).unwrap().len(), 7);
         assert!(udp_peers(false, &v4[..5]).is_err() && udp_peers(true, &v4[..5]).is_err());
@@ -765,7 +775,7 @@ mod tests {
     fn parses_dictionary_peer_list() {
         let body = b"d8:intervali60e5:peersld2:ip8:10.0.0.94:porti51413eed2:ip3:bad4:porti1eeee";
         let response = parse_http_response(body).unwrap();
-        assert_eq!(response.peers, ["10.0.0.9:51413".parse().unwrap()]);
+        assert_eq!(response.peers, ["10.0.0.9:51413".parse::<SocketAddr>().unwrap()]);
     }
 
     #[test]
@@ -804,7 +814,7 @@ mod tests {
         let client = Client::new(Policy { allow_private_addresses: true }).unwrap();
         let response = client.announce(&url, &request()).await.unwrap();
         assert_eq!(response.interval, Duration::from_secs(120));
-        assert_eq!(response.peers, ["10.0.0.7:6881".parse().unwrap()]);
+        assert_eq!(response.peers, ["10.0.0.7:6881".parse::<SocketAddr>().unwrap()]);
         server.await.unwrap();
     }
 

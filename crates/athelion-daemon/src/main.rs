@@ -192,6 +192,7 @@ async fn run(config_path: &Path) -> Result<(), AnyError> {
         (true, false) => athelion_core::session::UtpMode::Fallback,
         (true, true) => athelion_core::session::UtpMode::First,
     };
+    settings.webrtc = config.peers.webrtc;
     settings.max_connections = config.peers.max_connections;
     settings.also_listen = config.peers.also_listen;
     settings.reserve_space = config.reserve_space;

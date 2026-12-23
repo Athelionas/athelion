@@ -36,6 +36,8 @@ step "formatting"
 cargo fmt --all --check
 step "clippy"
 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+# The library also builds without its optional part.
+cargo clippy --locked -p athelion-core --no-default-features --all-targets -- -D warnings
 step "documentation of the library"
 RUSTDOCFLAGS="-D warnings" cargo doc --locked -p athelion-core --no-deps
 step "release build"

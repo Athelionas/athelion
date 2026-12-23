@@ -640,9 +640,12 @@ test.describe('the files', () => {
     await expect(folderRow(pane, 'a').locator('.meter')).toHaveAttribute('title', '48.0 KiB of 48.0 KiB');
     // What lies deeper stands further in.
     const left = async (row: Locator) => (await row.locator('input[type=checkbox]').boundingBox())!.x;
-    expect(await left(folderRow(pane, 'a/deep'))).toBeGreaterThan(await left(folderRow(pane, 'a')));
-    expect(await left(fileRow(pane, 'two.bin'))).toBeGreaterThan(await left(folderRow(pane, 'a/deep')));
-    expect(await left(fileRow(pane, 'top.bin'))).toBeCloseTo(await left(folderRow(pane, 'a')), 0);
+    // The pane slides in: positions read one after another agree once it rests.
+    await expect(async () => {
+      expect(await left(folderRow(pane, 'a/deep'))).toBeGreaterThan(await left(folderRow(pane, 'a')));
+      expect(await left(fileRow(pane, 'two.bin'))).toBeGreaterThan(await left(folderRow(pane, 'a/deep')));
+      expect(await left(fileRow(pane, 'top.bin'))).toBeCloseTo(await left(folderRow(pane, 'a')), 0);
+    }).toPass({ timeout: 5_000 });
     await look(app, 'files-tree', files);
 
     await folderRow(pane, 'a/deep').locator('.fold').click();
