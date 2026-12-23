@@ -2811,7 +2811,8 @@ fn web_seed_url(base: &str, meta: &Metainfo, file: usize) -> String {
         text.bytes().map(|byte| if keep(&byte) { (byte as char).to_string() } else { format!("%{byte:02X}") }).collect()
     };
     let entry = &meta.files[file];
-    let single = meta.files.len() == 1 && entry.path == std::path::Path::new(&meta.name);
+    // By the name the torrent gives the file, wherever it is kept.
+    let single = meta.files.len() == 1 && entry.named() == std::path::Path::new(&meta.name);
     if single && !base.ends_with('/') {
         return base.to_owned();
     }
@@ -2819,7 +2820,7 @@ fn web_seed_url(base: &str, meta: &Metainfo, file: usize) -> String {
     if !url.ends_with('/') {
         url.push('/');
     }
-    let parts: Vec<String> = entry.path.iter().map(|part| encode(&part.to_string_lossy())).collect();
+    let parts: Vec<String> = entry.named().iter().map(|part| encode(&part.to_string_lossy())).collect();
     url.push_str(&parts.join("/"));
     url
 }
@@ -3419,6 +3420,21 @@ async fn announce_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn asks_a_web_seed_for_a_file_by_the_name_the_torrent_gives_it() {
+        let pieces = "x".repeat(20);
+        let many = format!("d4:infod5:filesld6:lengthi5e4:pathl3:sub6:a fileeee4:name3:top12:piece lengthi16384e6:pieces20:{pieces}ee");
+        let many = Metainfo::from_bytes(many.as_bytes()).unwrap();
+        assert_eq!(web_seed_url("http://mirror.example.invalid/files", &many, 0), "http://mirror.example.invalid/files/top/sub/a%20file");
+        let kept = many.placed(&[(0, "elsewhere/renamed".into())]).unwrap();
+        assert_eq!(web_seed_url("http://mirror.example.invalid/files", &kept, 0), "http://mirror.example.invalid/files/top/sub/a%20file");
+
+        let one = format!("d4:infod6:lengthi5e4:name5:hello12:piece lengthi16384e6:pieces20:{pieces}ee");
+        let one = Metainfo::from_bytes(one.as_bytes()).unwrap().placed(&[(0, "greeting.txt".into())]).unwrap();
+        assert_eq!(web_seed_url("http://mirror.example.invalid/hello", &one, 0), "http://mirror.example.invalid/hello");
+        assert_eq!(web_seed_url("http://mirror.example.invalid/dir/", &one, 0), "http://mirror.example.invalid/dir/hello");
+    }
 
     #[test]
     fn uses_the_trackers_of_tiers_beyond_the_limit() {

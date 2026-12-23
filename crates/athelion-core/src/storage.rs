@@ -447,7 +447,7 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(i, &length)| {
-                let entry = FileEntry { path: format!("t/f{i}").into(), length, offset, padding: false };
+                let entry = FileEntry { path: format!("t/f{i}").into(), length, offset, padding: false, origin: None };
                 offset += length;
                 entry
             })

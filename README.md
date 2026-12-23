@@ -11,7 +11,7 @@ UI embedded in it, and a command-line tool.
   DHT over IPv4 and IPv6, peer exchange and local discovery; web seeds;
   uTP beside TCP; obfuscated connections; port mapping with NAT-PMP and
   UPnP. `crates/athelion-core` can be built upon by other programs.
-- **Managed from a browser.** Files and priorities, labels and tags,
+- **Managed from a browser.** Files, their priorities and names, labels and tags,
   limits for everything, for a label, a torrent or a peer, schedules, the
   queue, peers and trackers, charts of the rates, the settings and the log.
 - **Or from a terminal and scripts.** `athelion remote` and the API under
@@ -26,7 +26,7 @@ UI embedded in it, and a command-line tool.
 
 ## Status
 
-Version 0.3.0: the version is below 1.0, and
+Version 0.4.0: the version is below 1.0, and
 [CHANGELOG.md](CHANGELOG.md) says what each release changes. The tests of
 the workspace and of the web UI pass on Linux 7.3, and transfers were tried
 in both directions against libtorrent, an independent implementation. Not
@@ -159,8 +159,8 @@ other x86-64 distributions with glibc an archive of the programs with the
 unit, the settings file and the installation notes:
 
 ```sh
-gh attestation verify athelion-0.3.0-1-x86_64.pkg.tar.zst --repo Athelionas/athelion
-pacman -U athelion-0.3.0-1-x86_64.pkg.tar.zst
+gh attestation verify athelion-0.4.0-1-x86_64.pkg.tar.zst --repo Athelionas/athelion
+pacman -U athelion-0.4.0-1-x86_64.pkg.tar.zst
 ```
 
 These files are built from the tag by the repository's release workflow
@@ -187,7 +187,7 @@ pacman -U athelion-*.pkg.tar.zst
 A release is built from its tag, with the release's own version number:
 
 ```sh
-git clone --branch v0.3.0 https://github.com/Athelionas/athelion.git
+git clone --branch v0.4.0 https://github.com/Athelionas/athelion.git
 cd athelion
 packaging/aur.sh https://github.com/Athelionas/athelion.git
 cd packaging/aur

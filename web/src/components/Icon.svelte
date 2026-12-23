@@ -1,6 +1,7 @@
 <script lang="ts">
   const PATHS = {
     plus: 'M8 3v10M3 8h10',
+    edit: 'M3 13h2.2l6.9-6.9-2.2-2.2L3 10.8V13ZM9.2 4.6l2.2 2.2M11 2.8l2.2 2.2-1.1 1.1-2.2-2.2L11 2.8Z',
     search: 'M7 12A5 5 0 1 0 7 2a5 5 0 0 0 0 10Zm3.5-1.5L14 14',
     pause: 'M5.5 3v10M10.5 3v10',
     play: 'M5 3l8 5-8 5V3Z',

@@ -268,6 +268,7 @@ pub fn router(state: AppState) -> Router {
         .route("/torrents/{id}/label", put(set_label))
         .route("/torrents/{id}/tags", put(set_tags))
         .route("/torrents/{id}/queue", post(move_in_queue))
+        .route("/torrents/{id}/rename", post(rename))
         .route("/torrents/{id}/options", put(set_options))
         .route("/locations", get(locations))
         .route("/history", get(history))
@@ -305,6 +306,8 @@ impl IntoResponse for manager::Error {
             manager::Error::Invalid(_)
             | manager::Error::Magnet(_)
             | manager::Error::NoSuchFile(_)
+            | manager::Error::NoSuchPath
+            | manager::Error::Place(_)
             | manager::Error::BadTracker(_)
             | manager::Error::BadWebSeed(_)
             | manager::Error::TooManyWebSeeds
@@ -932,6 +935,22 @@ struct Queued {
 }
 
 /// Moves a torrent in the order in which downloads take their turn.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Renamed {
+    /// The path of a file or a directory of the torrent as it is now.
+    from: String,
+    /// The path it gets, below the download directory.
+    to: String,
+}
+
+async fn rename(State(state): State<AppState>, Path(id): Path<String>, Json(renamed): Json<Renamed>) -> Response {
+    match parse_id(&id) {
+        Ok(id) => done(state.manager.rename(&id, &renamed.from, &renamed.to).await),
+        Err(response) => response,
+    }
+}
+
 async fn move_in_queue(State(state): State<AppState>, Path(id): Path<String>, Json(queued): Json<Queued>) -> Response {
     match parse_id(&id) {
         Ok(id) => done(state.manager.move_in_queue(&id, queued.to).await),

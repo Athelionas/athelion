@@ -96,6 +96,7 @@ fn main() -> ExitCode {
             eprintln!("                       | disconnect <id> <address:port> | locations");
             eprintln!("                       | peer-add <id> <address:port>... | tags <id> [tag...]");
             eprintln!("                       | queue-move <id> <top | up | down | bottom>");
+            eprintln!("                       | rename <id> <path of a file or directory> <new path>");
             eprintln!("                       | label <id> [text] | move <id> <directory> | limit <id> <down> <up> | limits [<down> <up>]");
             eprintln!("                       | first <id> <numbers | all> | normal <id> <numbers | all> | last <id> <numbers | all>");
             eprintln!("                       | order <id> <sequential | rarest> | edges <id> <first | as-they-come>");

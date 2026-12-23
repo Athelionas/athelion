@@ -73,6 +73,7 @@
     trackerText = null;
     filesShown = FILES_PAGE;
     fileFilter = '';
+    renaming = null;
     collapsed.clear();
     folded = false;
     pieceMap = null;
@@ -243,6 +244,33 @@
   }
 
   let newPeer = $state('');
+
+  /** The path of the file or folder that is being renamed, and what is typed for it. */
+  let renaming = $state<string | null>(null);
+  let renameTo = $state('');
+  const startRename = (path: string) => {
+    renaming = path;
+    renameTo = path;
+  };
+
+  /** Gives a file or a folder another path; the data goes along on disk. */
+  async function rename(event: SubmitEvent) {
+    event.preventDefault();
+    const [from, to] = [renaming, renameTo.trim()];
+    if (from === null || !to || to === from) {
+      renaming = null;
+      return;
+    }
+    if (!(await run(() => api.rename(id, from, to), 'Renamed'))) return;
+    // Shown at once; the next reading of the details says the same.
+    if (detail) {
+      for (const file of detail.files) {
+        if (file.path === from) file.path = to;
+        else if (file.path.startsWith(`${from}/`)) file.path = to + file.path.slice(from.length);
+      }
+    }
+    renaming = null;
+  }
 
   /** Has the torrent call on a peer named by address and port. */
   async function addPeer(event: SubmitEvent) {
@@ -693,6 +721,28 @@
             bind:value={fileFilter}
           />
         {/if}
+        {#snippet renameForm(what: string)}
+          <form class="rename" onsubmit={rename}>
+            <!-- svelte-ignore a11y_autofocus -->
+            <input
+              class="mono"
+              type="text"
+              spellcheck="false"
+              autocomplete="off"
+              autofocus
+              aria-label="The new path of the {what}"
+              bind:value={renameTo}
+              onkeydown={(event) => {
+                if (event.key === 'Escape') {
+                  event.stopPropagation();
+                  renaming = null;
+                }
+              }}
+            />
+            <button class="btn" disabled={!renameTo.trim()}>Rename</button>
+            <button class="btn" type="button" onclick={() => (renaming = null)}>Cancel</button>
+          </form>
+        {/snippet}
         {#snippet fileRow(file: TorrentFile, depth: number)}
             <li class={{ skipped: !file.wanted }} style:padding-left="{depth * 1.1}rem">
               <label>
@@ -718,7 +768,21 @@
                 >
                   <Icon name={file.low ? 'down' : 'up'} size={12} />
                 </button>
+                <button
+                  class="first rename-btn"
+                  aria-label="Rename {shortPath(file.path)}"
+                  title="Rename or move this file within the download directory"
+                  onclick={(event) => {
+                    event.preventDefault();
+                    startRename(file.path);
+                  }}
+                >
+                  <Icon name="edit" size={12} />
+                </button>
               </label>
+              {#if renaming === file.path}
+                {@render renameForm('file')}
+              {/if}
               <div class="meter" title="{fmt.bytes(file.done)} of {fmt.bytes(file.size)}">
                 <i style:width="{file.size > 0 ? (file.done / file.size) * 100 : 100}%"></i>
               </div>
@@ -764,7 +828,18 @@
                 >
                   <Icon name={row.turn === 'last' ? 'down' : 'up'} size={12} />
                 </button>
+                <button
+                  class="first rename-btn"
+                  aria-label="Rename the folder {row.dir}"
+                  title="Rename this folder, with everything in it"
+                  onclick={() => startRename(row.dir)}
+                >
+                  <Icon name="edit" size={12} />
+                </button>
                 </div>
+                {#if renaming === row.dir}
+                  {@render renameForm('folder')}
+                {/if}
                 <div class="meter" title="{fmt.bytes(row.done)} of {fmt.bytes(row.size)}">
                   <i style:width="{row.size > 0 ? (row.done / row.size) * 100 : 100}%"></i>
                 </div>
@@ -1529,6 +1604,17 @@
 
   .first:disabled {
     visibility: hidden;
+  }
+
+  .rename {
+    display: flex;
+    gap: 0.5rem;
+    margin: 0.4rem 0 0.2rem;
+  }
+
+  .rename input {
+    flex: 1;
+    min-width: 0;
   }
 
   .tier {

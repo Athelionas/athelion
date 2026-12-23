@@ -364,6 +364,8 @@ export const api = {
   bans: async (): Promise<Ban[]> => (await request('GET', '/bans')).json(),
   /** Closes the connection to a peer, named as `address:port`, without banning it. */
   addPeers: (id: string, peers: string[]) => request('POST', `/torrents/${id}/peers`, JSON.stringify({ peers }), 'application/json'),
+  /** Gives a file or a folder of a torrent another path below its download directory. */
+  rename: (id: string, from: string, to: string) => request('POST', `/torrents/${id}/rename`, JSON.stringify({ from, to }), 'application/json'),
   moveInQueue: (id: string, to: 'top' | 'up' | 'down' | 'bottom') =>
     request('POST', `/torrents/${id}/queue`, JSON.stringify({ to }), 'application/json'),
   setTags: (id: string, tags: string[]) => request('PUT', `/torrents/${id}/tags`, JSON.stringify({ tags }), 'application/json'),

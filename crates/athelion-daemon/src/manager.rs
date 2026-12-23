@@ -58,6 +58,10 @@ pub enum Error {
     Pending,
     #[error("the torrent has no file with index {0}")]
     NoSuchFile(usize),
+    #[error("the torrent has no file or directory at that path")]
+    NoSuchPath,
+    #[error("{0}")]
+    Place(#[from] metainfo::PlaceError),
     #[error("not a tracker address this client can use (http, https or udp): {0}")]
     BadTracker(String),
     #[error("too many trackers: at most {MAX_TIERS} tiers of {MAX_TIER_SIZE} trackers each")]
@@ -636,6 +640,14 @@ struct Entry {
 
 impl Entry {
     fn new(meta: Metainfo, record: TorrentRecord, resume: Option<Vec<u8>>) -> Self {
+        // Files renamed by hand are where the record says.
+        let meta = match meta.placed(&record.places) {
+            Ok(placed) => placed,
+            Err(error) => {
+                warn!(id = hex(&meta.info_hash), %error, "the recorded paths of the torrent's files cannot be used; it has its own");
+                meta
+            }
+        };
         // Until the torrent runs, what is known comes from the resume data.
         let pieces_total = meta.pieces.len() as u32;
         let have = resume.as_deref().and_then(|bytes| resume::pieces(bytes, pieces_total));
@@ -1304,6 +1316,7 @@ impl Manager {
             downloaded: 0,
             label,
             tags: Vec::new(),
+            places: Vec::new(),
             // After all that have a place already.
             queue_rank: i64::MAX / 2,
             sequential: false,
@@ -1624,6 +1637,75 @@ impl Manager {
         // Other torrents are not kept waiting while the data is copied.
         drop(guard);
         self.carry_out(id).await
+    }
+
+    /// Gives a file of a torrent, or a directory of them, another path
+    /// below its download directory: `from` is the path of the file or
+    /// directory as it is now, `to` the one it gets. The torrent stops
+    /// while its files are renamed and goes on where it was; what peers
+    /// and web seeds are told does not change. Nothing is replaced: a
+    /// file found in the way fails the whole step. A file that is in the
+    /// new place already and not in the old one, renamed by hand, is taken
+    /// as it is.
+    pub async fn rename(&self, id: &InfoHash, from: &str, to: &str) -> Result<(), Error> {
+        let _guard = self.operations.lock().await;
+        let (meta, dir) = {
+            let torrents = self.torrents();
+            let entry = torrents.get(id).ok_or(Error::NotFound)?;
+            if entry.moving || entry.record.moving_to.is_some() {
+                return Err(Error::Moving);
+            }
+            (entry.meta.clone().ok_or(Error::Pending)?, entry.record.download_dir.clone())
+        };
+        let (from, to) = (Path::new(from), PathBuf::from(to));
+        let real = meta.files.iter().enumerate().filter(|(_, file)| !file.padding);
+        let changes: Vec<(usize, PathBuf)> = real
+            .filter_map(|(index, file)| {
+                let rest = file.path.strip_prefix(from).ok()?;
+                Some((index, if rest.as_os_str().is_empty() { to.clone() } else { to.join(rest) }))
+            })
+            .collect();
+        if changes.is_empty() || from.as_os_str().is_empty() {
+            return Err(Error::NoSuchPath);
+        }
+        let placed = meta.placed(&changes)?;
+        let changed = changes.iter().filter(|(index, path)| meta.files[*index].path != *path);
+        let moves: Vec<(PathBuf, PathBuf)> = changed.map(|(index, path)| (meta.files[*index].path.clone(), path.clone())).collect();
+        if moves.is_empty() {
+            return Ok(());
+        }
+        // Nothing is stopped if a file is in the way.
+        let (at, planned) = (dir.clone(), moves.clone());
+        let free = spawn_blocking(move || renames(&at, &planned).map(drop)).await.expect("checking task panicked");
+        free.map_err(|error| Error::Move(error.to_string()))?;
+
+        let (handle, fetched, resume) = {
+            let mut torrents = self.torrents();
+            let entry = torrents.get_mut(id).ok_or(Error::NotFound)?;
+            let fetched = entry.refresh();
+            entry.saved_pieces = entry.last.pieces_done;
+            (entry.take_handle(), fetched, entry.resume.clone())
+        };
+        let (id, ran) = (*id, handle.is_some());
+        let resume = self.halt(&id, handle).await.or(resume);
+        if let Some(file) = fetched {
+            blocking(&self.db, move |db| db.set_files(&[(id, file)])).await?;
+        }
+        let renamed = spawn_blocking(move || rename_files(&dir, &moves)).await.expect("renaming task panicked");
+        let record = {
+            let mut torrents = self.torrents();
+            let entry = torrents.get_mut(&id).ok_or(Error::NotFound)?;
+            if renamed.is_ok() {
+                entry.record.places = placed.places();
+                entry.meta = Some(Arc::new(placed));
+            }
+            if ran && !entry.record.paused && !self.stopping.load(Ordering::Relaxed) {
+                entry.start(&self.session);
+            }
+            entry.stored()
+        };
+        blocking(&self.db, move |db| db.update_torrent(&id, &record, resume.as_deref())).await?;
+        renamed.map_err(|error| Error::Move(error.to_string()))
     }
 
     /// Moves the data of a torrent to where its record says it is going,
@@ -2695,6 +2777,67 @@ fn unoccupied(to: &Path, meta: &Metainfo) -> std::io::Result<()> {
     Ok(())
 }
 
+/// What is to be renamed below `dir` for files to go from one path to
+/// another: a file may be in its place or out of sight, and goes to the
+/// same kind of place under its new path. One that is in neither needs
+/// nothing. Fails if anything is where a file is to go, in sight or out.
+fn renames(dir: &Path, moves: &[(PathBuf, PathBuf)]) -> std::io::Result<Vec<(PathBuf, PathBuf)>> {
+    let is_there = |path: &Path| Ok::<_, std::io::Error>(matches!(place(dir, path)?, Some(place) if place.found()?.is_some()));
+    let mut there = Vec::new();
+    for (old, new) in moves {
+        let pairs = [(old.clone(), new.clone()), (storage::aside_path(old), storage::aside_path(new))];
+        let mut any = false;
+        for (from, to) in &pairs {
+            if is_there(from)? {
+                any = true;
+                there.push((from.clone(), to.clone()));
+            }
+        }
+        if let Some((_, taken)) = pairs.iter().find(|(_, to)| any && is_there(to).unwrap_or(true)) {
+            let message = format!("{} already exists", dir.join(taken).display());
+            return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, message));
+        }
+    }
+    Ok(there)
+}
+
+/// Renames files below `dir`, making the directories they go to and
+/// removing those left empty. Nothing is replaced, and a failure is undone.
+fn rename_files(dir: &Path, moves: &[(PathBuf, PathBuf)]) -> std::io::Result<()> {
+    let there = renames(dir, moves)?;
+    let mut done: Vec<(storage::Entry, storage::Entry)> = Vec::new();
+    let outcome = (|| {
+        for (old, new) in &there {
+            let (source, target) = (storage::Entry::find(dir, old, false)?, storage::Entry::find(dir, new, true)?);
+            // Given its new name by a link, which never replaces a file
+            // that is there; where the file system has no links, by renaming.
+            match source.link(&target) {
+                Ok(()) => source.remove_file()?,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return Err(error),
+                Err(_) => source.rename(&target)?,
+            }
+            done.push((source, target));
+        }
+        Ok(())
+    })();
+    if outcome.is_err() {
+        for (source, target) in done.iter().rev() {
+            let _ = target.rename(source);
+        }
+    }
+    // The directories nothing is in any more, the deepest first: those
+    // the files left, or after a failure those made for them.
+    let left =
+        if outcome.is_ok() { there.iter().map(|(old, _)| old.as_path()).collect::<Vec<_>>() } else { there.iter().map(|(_, new)| new.as_path()).collect() };
+    let directories: BTreeSet<&Path> = left.iter().flat_map(|file| file.ancestors().skip(1)).filter(|path| !path.as_os_str().is_empty()).collect();
+    for directory in directories.iter().rev() {
+        if let Ok(Some(place)) = place(dir, directory) {
+            let _ = place.remove_dir();
+        }
+    }
+    outcome
+}
+
 /// Moves a torrent's files from one directory to another, creating
 /// directories as needed and removing those left empty. Nothing is
 /// overwritten. It can be run again after being cut short at any point:
@@ -2941,6 +3084,41 @@ mod tests {
         delete_files(&to, &meta);
         let left: Vec<_> = std::fs::read_dir(to.join("t")).unwrap().map(|entry| entry.unwrap().file_name()).collect();
         assert_eq!(left, ["notes"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Renaming takes a file from wherever it is, in its place or out of
+    /// sight, and replaces nothing.
+    #[test]
+    fn renames_what_is_there_and_replaces_nothing() {
+        let dir = scratch("rename");
+        let put = |path: &str, content: &[u8]| {
+            std::fs::create_dir_all(dir.join(path).parent().unwrap()).unwrap();
+            std::fs::write(dir.join(path), content).unwrap();
+        };
+        let pair = |old: &str, new: &str| [(PathBuf::from(old), PathBuf::from(new))];
+        put("t/a", b"one");
+        put("t/.athelion-skipped/sub/b", b"two");
+        let moves: Vec<_> = pair("t/a", "t/new/a").into_iter().chain(pair("t/sub/b", "t/new/b")).collect();
+        rename_files(&dir, &moves).unwrap();
+        assert_eq!(std::fs::read(dir.join("t/new/a")).unwrap(), b"one");
+        assert_eq!(std::fs::read(dir.join("t/.athelion-skipped/new/b")).unwrap(), b"two", "kept out of sight under its new name");
+        assert!(!dir.join("t/a").exists() && !dir.join("t/.athelion-skipped/sub").exists() && !dir.join("t/new/b").exists());
+
+        // A file in the way: nothing is touched.
+        put("t/taken", b"another's");
+        let moves: Vec<_> = pair("t/new/a", "t/x").into_iter().chain(pair("t/new/b", "t/taken")).collect();
+        assert_eq!(rename_files(&dir, &moves).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        assert!(dir.join("t/new/a").exists() && !dir.join("t/x").exists() && dir.join("t/.athelion-skipped/new/b").exists());
+        // A file where a directory is needed: refused as well, with
+        // nothing renamed and nothing made.
+        put("t/plain", b"a file");
+        let moves: Vec<_> = pair("t/new/a", "t/made/a").into_iter().chain(pair("t/new/b", "t/plain/b")).collect();
+        assert!(rename_files(&dir, &moves).is_err());
+        assert_eq!(std::fs::read(dir.join("t/.athelion-skipped/new/b")).unwrap(), b"two");
+        assert_eq!(std::fs::read(dir.join("t/new/a")).unwrap(), b"one");
+        assert!(!dir.join("t/made").exists(), "the directory made for it is gone again");
+        assert_eq!(std::fs::read(dir.join("t/taken")).unwrap(), b"another's");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

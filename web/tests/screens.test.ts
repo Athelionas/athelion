@@ -306,6 +306,65 @@ test('a torrent is given tags in its details, and they filter the list', options
   await page.run(`document.querySelector('aside [aria-label="Close details"]').click()`);
 });
 
+test('a file is given another path in the details', options, async () => {
+  await page.run(`document.querySelector('li.row .open').click()`);
+  await page.until('the file', `document.querySelector('aside .files .rename-btn')`);
+  await page.run(`document.querySelector('aside .files .rename-btn').click()`);
+  await page.until('the field', `document.activeElement?.getAttribute('aria-label') === 'The new path of the file'`);
+  assert.equal(await page.run(`document.activeElement.value`), 'hello');
+  await page.run(`document.activeElement.select()`);
+  await page.type('kept/greeting.txt');
+  await page.key('Enter', 13);
+  // Shown in its folder at once, and the daemon says the same.
+  await page.until('the new path', `['kept/', 'greeting.txt'].every((part) => document.querySelector('aside .files')?.innerText.includes(part))`);
+  const id = await page.run<string>(`fetch('/api/v1/torrents').then((answer) => answer.json()).then((list) => list[0].id)`);
+  const paths = () => page.run<string>(`fetch('/api/v1/torrents/${id}').then((answer) => answer.json()).then((detail) => detail.files.map((file) => file.path).join('|'))`);
+  assert.equal(await paths(), 'kept/greeting.txt');
+  // The folder is renamed with what is in it; a path that leads out is refused, and the field stays.
+  await page.run(`document.querySelector('aside .files .folder .rename-btn').click()`);
+  await page.until('the field', `document.activeElement?.getAttribute('aria-label') === 'The new path of the folder'`);
+  await page.run(`document.activeElement.select()`);
+  await page.type('../outside');
+  await page.key('Enter', 13);
+  await page.until('the refusal', `/cannot be the path of a file/.test(document.body.innerText)`);
+  assert.equal(await page.run(`document.querySelector('aside .rename input').value`), '../outside');
+  await page.run(`document.querySelector('aside .rename input').select()`);
+  await page.type('other');
+  await page.key('Enter', 13);
+  await page.until('the folder renamed', `['other/', 'greeting.txt'].every((part) => document.querySelector('aside .files')?.innerText.includes(part))`);
+  assert.equal(await paths(), 'other/greeting.txt');
+  const back = await page.run<number>(
+    `fetch('/api/v1/torrents/${id}/rename', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ from: 'other/greeting.txt', to: 'hello' }) }).then((answer) => answer.status)`,
+  );
+  assert.equal(back, 204);
+  await page.run(`document.querySelector('aside [aria-label="Close details"]').click()`);
+});
+
+test('the palette moves the selected torrent in the queue', options, async () => {
+  const two = 'd4:infod5:filesld6:lengthi5e4:pathl1:aeed6:lengthi7e4:pathl1:beee4:name3:two12:piece lengthi16384e6:pieces20:xxxxxxxxxxxxxxxxxxxxee';
+  const made = await page.run<string>(
+    `fetch('/api/v1/torrents', { method: 'POST', body: ${JSON.stringify(two)} }).then((answer) => answer.json()).then((made) => made.id)`,
+  );
+  const places = () =>
+    page.run<string>(
+      `fetch('/api/v1/torrents').then((answer) => answer.json()).then((list) => list.sort((a, b) => a.queue_place - b.queue_place).map((torrent) => torrent.name + ':' + torrent.queue_place).join(' '))`,
+    );
+  await page.until('the row', `[...document.querySelectorAll('li.row')].some((row) => /\\btwo\\b/.test(row.innerText))`);
+  assert.equal(await places(), 'hello:1 two:2');
+  await page.run(`[...document.querySelectorAll('li.row')].find((row) => /\\btwo\\b/.test(row.innerText)).querySelector('.open').click()`);
+  await page.until('its details', `document.querySelector('aside')?.innerText.includes('two')`);
+  await page.key('k', 75, 2);
+  await page.until('the palette', `document.querySelector('dialog[open] input')`);
+  await page.type('queue front');
+  await page.until('the command first', `document.querySelector('dialog[open] li')?.innerText.includes('Queue: move to the front')`);
+  await page.key('Enter', 13);
+  await page.until('the word of it', `/Moved to the front of the queue/.test(document.body.innerText)`);
+  assert.equal(await places(), 'two:1 hello:2');
+  const removed = await page.run<number>(`fetch('/api/v1/torrents/${made}?delete_data=true', { method: 'DELETE' }).then((answer) => answer.status)`);
+  assert.equal(removed, 204);
+  await page.until('the row gone', `![...document.querySelectorAll('li.row')].some((row) => /\\btwo\\b/.test(row.innerText))`);
+});
+
 test('the rates open their history, which reads out a moment under the pointer', options, async () => {
   await page.run(`document.querySelector('button.rates').click()`);
   await page.until('the totals', `document.querySelector('dialog[open] .totals')?.innerText.includes('DOWNLOADED')`);

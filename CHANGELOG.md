@@ -6,6 +6,24 @@ Changes that are not released yet are collected under "Unreleased".
 
 ## Unreleased
 
+## 0.4.0
+
+### Added
+
+- Files and folders of a torrent can be given other paths below its
+  download directory: with the pencil beside each in the details of the
+  web UI, with `athelion remote rename <id> <path> <new path>`, or with
+  `POST /api/v1/torrents/{id}/rename`. The data goes along on disk and
+  nothing is replaced; the torrent goes on without a check. Peers and web
+  seeds are still told the names the torrent itself has.
+
+### Changed
+
+- In the library, `metainfo::FileEntry` has a new field, `origin`: the
+  path the torrent gives a file that is kept under another one
+  (`Metainfo::placed`). Code that builds a `FileEntry` by hand has to
+  name it.
+
 ## 0.3.0
 
 ### Added

@@ -191,6 +191,10 @@ pub struct TorrentRecord {
     /// Tags given by the user besides the label, in alphabetical order.
     #[serde(default)]
     pub tags: Vec<String>,
+    /// Files kept under another path than the torrent's own: the number
+    /// of the file and its path below the download directory.
+    #[serde(default)]
+    pub places: Vec<(usize, PathBuf)>,
     /// Download pieces in order instead of rarest first.
     #[serde(default)]
     pub sequential: bool,
@@ -742,6 +746,7 @@ mod tests {
             low: Vec::new(),
             edges_first: false,
             tags: Vec::new(),
+            places: vec![(1, "t/renamed".into())],
             queue_rank: 0,
             trackers: None,
             web_seeds: None,

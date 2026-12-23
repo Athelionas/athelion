@@ -154,6 +154,139 @@ async fn finishes_a_move_that_was_cut_short() {
     assert_eq!((stored[0].record.download_dir.clone(), stored[0].record.moving_to.clone()), (to, None));
 }
 
+/// Files and directories of a torrent are given other paths: the data
+/// goes along on disk, nothing is replaced, and the torrent goes on
+/// without a check.
+#[tokio::test(flavor = "multi_thread")]
+async fn renames_files_and_directories_through_the_api() {
+    let daemon = Daemon::start("renames_files_and_directories_through_the_api").await;
+    let cookie = &daemon.session().await;
+    let downloads = daemon.dir.join("downloads");
+    let contents: [(&str, Vec<u8>); 3] = [("a.bin", vec![1u8; 40_000]), ("sub/b.bin", vec![2u8; 20_000]), ("sub/c.bin", vec![3u8; 100])];
+    for (path, data) in &contents {
+        let path = downloads.join("pack").join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, data).unwrap();
+    }
+    let torrent = athelion_core::create::create(&downloads.join("pack"), &Default::default(), |_, _| {}).unwrap();
+    let id = auth::hex(&Metainfo::from_bytes(&torrent).unwrap().info_hash);
+    assert_eq!(daemon.send(Method::POST, "/torrents", cookie, torrent).await.status(), StatusCode::CREATED);
+    daemon.wait_for_state(cookie, "seeding").await;
+
+    let route = format!("/torrents/{id}/rename");
+    let rename = |from: &'static str, to: &'static str| daemon.post_json(&route, cookie, serde_json::json!({ "from": from, "to": to }));
+    let paths = || async {
+        let detail = daemon.json(&format!("/torrents/{id}"), cookie).await;
+        detail["files"].as_array().unwrap().iter().map(|file| file["path"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+    };
+    let holds = |path: &str, data: &[u8]| std::fs::read(downloads.join(path)).is_ok_and(|found| found == data);
+
+    // What a check would notice and nothing else does: other content of
+    // the same size, written at the same time.
+    let small = downloads.join("pack/sub/c.bin");
+    let written = std::fs::metadata(&small).unwrap().modified().unwrap();
+    std::fs::write(&small, vec![9u8; 100]).unwrap();
+    std::fs::File::options().write(true).open(&small).unwrap().set_modified(written).unwrap();
+    let contents = [contents[0].clone(), contents[1].clone(), ("sub/c.bin", vec![9u8; 100])];
+
+    // One file.
+    assert_eq!(rename("pack/sub/b.bin", "pack/sub/renamed.bin").await.status(), StatusCode::NO_CONTENT);
+    assert_eq!(paths().await, ["pack/a.bin", "pack/sub/renamed.bin", "pack/sub/c.bin"]);
+    assert!(holds("pack/sub/renamed.bin", &contents[1].1) && !downloads.join("pack/sub/b.bin").exists());
+    // A directory, with everything below it; the one it leaves is removed.
+    assert_eq!(rename("pack/sub", "pack/other/deep").await.status(), StatusCode::NO_CONTENT);
+    assert_eq!(paths().await, ["pack/a.bin", "pack/other/deep/renamed.bin", "pack/other/deep/c.bin"]);
+    assert!(holds("pack/other/deep/c.bin", &contents[2].1) && !downloads.join("pack/sub").exists());
+    // The torrent's own directory.
+    assert_eq!(rename("pack", "set").await.status(), StatusCode::NO_CONTENT);
+    assert_eq!(paths().await, ["set/a.bin", "set/other/deep/renamed.bin", "set/other/deep/c.bin"]);
+    assert!(holds("set/a.bin", &contents[0].1) && !downloads.join("pack").exists());
+    // It went on where it was each time, without a check, which would
+    // have found the changed file; and it is still called what it was.
+    daemon.wait_for_state(cookie, "seeding").await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let detail = daemon.json(&format!("/torrents/{id}"), cookie).await;
+    assert_eq!((&detail["state"], detail["bytes_done"].as_u64(), &detail["name"]), (&serde_json::json!("seeding"), Some(60_100), &serde_json::json!("pack")));
+
+    // Refused: what is not a path of the torrent, a path that is not safe
+    // to make, the place of another of its files.
+    for (from, to) in [
+        ("nope", "x"),
+        ("", "x"),
+        ("set/a.bin", "../x"),
+        ("set/a.bin", "/tmp/x"),
+        ("set/a.bin", "set/.athelion-skipped/x"),
+        ("set/a.bin", "set/other/deep/c.bin"),
+        ("set/a.bin", "set/other"),
+    ] {
+        assert_eq!(rename(from, to).await.status(), StatusCode::BAD_REQUEST, "{from} to {to}");
+    }
+    // Something else on disk where the file would go: nothing is replaced,
+    // and nothing changes.
+    std::fs::write(downloads.join("in-the-way"), b"another's").unwrap();
+    assert_eq!(rename("set/a.bin", "in-the-way").await.status(), StatusCode::CONFLICT);
+    assert_eq!(std::fs::read(downloads.join("in-the-way")).unwrap(), b"another's");
+    assert_eq!(paths().await[0], "set/a.bin");
+    assert!(holds("set/a.bin", &contents[0].1));
+    daemon.wait_for_state(cookie, "seeding").await;
+
+    // A file renamed by hand is taken where it is.
+    std::fs::rename(downloads.join("set/a.bin"), downloads.join("set/by-hand.bin")).unwrap();
+    assert_eq!(rename("set/a.bin", "set/by-hand.bin").await.status(), StatusCode::NO_CONTENT);
+    daemon.wait_for_state(cookie, "seeding").await;
+    assert_eq!(paths().await[0], "set/by-hand.bin");
+
+    // The record says where the files are, for the next start.
+    let stored = daemon.db.torrents().unwrap();
+    let places: Vec<(usize, PathBuf)> = vec![(0, "set/by-hand.bin".into()), (1, "set/other/deep/renamed.bin".into()), (2, "set/other/deep/c.bin".into())];
+    assert_eq!(stored[0].record.places, places);
+    // Given its own path back, a file is no longer recorded.
+    assert_eq!(rename("set/other/deep/c.bin", "pack/sub/c.bin").await.status(), StatusCode::NO_CONTENT);
+    assert_eq!(daemon.db.torrents().unwrap()[0].record.places.len(), 2);
+    assert!(holds("pack/sub/c.bin", &contents[2].1));
+
+    // Deleted with its data, the files go from where they are now.
+    assert_eq!(daemon.send(Method::DELETE, &format!("/torrents/{id}?delete_data=true"), cookie, Vec::new()).await.status(), StatusCode::NO_CONTENT);
+    for _ in 0..200 {
+        if !downloads.join("set").exists() && !downloads.join("pack").exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(!downloads.join("set").exists() && !downloads.join("pack").exists());
+    assert!(downloads.join("in-the-way").exists());
+}
+
+/// Files recorded under other paths are found there when the daemon starts.
+#[tokio::test(flavor = "multi_thread")]
+async fn finds_renamed_files_again_at_the_start() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("finds_renamed_files_again_at_the_start-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let downloads = dir.join("downloads");
+    std::fs::create_dir_all(downloads.join("kept")).unwrap();
+    let mut torrent = b"d4:infod6:lengthi5e4:name5:hello12:piece lengthi16384e6:pieces20:".to_vec();
+    torrent.extend_from_slice(&[0xaa, 0xf4, 0xc6, 0x1d, 0xdc, 0xc5, 0xe8, 0xa2, 0xda, 0xbe, 0xde, 0x0f, 0x3b, 0x48, 0x2c, 0xd9, 0xae, 0xa9, 0x43, 0x4d]);
+    torrent.extend_from_slice(b"ee");
+    let meta = Metainfo::from_bytes(&torrent).unwrap();
+    std::fs::write(downloads.join("kept/greeting.txt"), b"hello").unwrap();
+    let record = serde_json::json!({ "paused": false, "added_at": 1, "download_dir": downloads, "places": [[0, "kept/greeting.txt"]] });
+    let db = Arc::new(Db::open(&dir.join("state.redb")).unwrap());
+    db.put_torrent(&meta.info_hash, &torrent, &serde_json::from_value(record).unwrap()).unwrap();
+
+    let manager = Daemon::manager(&db, &dir).await;
+    let mut detail = manager.detail(&meta.info_hash).unwrap();
+    for _ in 0..300 {
+        if detail.summary.state == "seeding" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        detail = manager.detail(&meta.info_hash).unwrap();
+    }
+    assert_eq!(detail.summary.state, "seeding", "{:?}", detail.summary.error);
+    assert_eq!(detail.files[0].path, PathBuf::from("kept/greeting.txt"));
+    assert!(!downloads.join("hello").exists(), "nothing was made under the torrent's own name");
+}
+
 /// A torrent moved to another file system is not checked again: its files
 /// keep their times, which the resume data goes by. Shown by what a check
 /// would find: a file changed behind the daemon's back, size and time

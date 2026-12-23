@@ -136,7 +136,39 @@ pub struct FileEntry {
     /// A padding file (BEP 47): zeros that align the next file to a piece
     /// boundary. It is neither stored nor offered for selection.
     pub padding: bool,
+    /// The path the torrent itself gives the file, where it is kept under
+    /// another one (see [`Metainfo::placed`]); `None` where `path` is the
+    /// torrent's own.
+    pub origin: Option<PathBuf>,
 }
+
+impl FileEntry {
+    /// The path the torrent itself gives the file, whatever it is kept
+    /// under. A web seed serves the file under this one.
+    pub fn named(&self) -> &std::path::Path {
+        self.origin.as_deref().unwrap_or(&self.path)
+    }
+}
+
+/// Why files could not be kept under the paths asked for.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PlaceError {
+    /// The torrent has no file of this number, or it is padding.
+    #[error("the torrent has no file number {0}")]
+    NoSuchFile(usize),
+    /// The path is empty, absolute, too long, leads out of the directory,
+    /// or holds a name that is not safe to make.
+    #[error("{0} cannot be the path of a file")]
+    Unsafe(String),
+    /// Two files would be in one place, or one inside the other.
+    #[error("{0} would be the place of more than one file")]
+    Clash(String),
+}
+
+/// The longest path a file is kept under, in bytes, and the most
+/// directories above it.
+const MAX_PLACE_LENGTH: usize = 1024;
+const MAX_PLACE_DEPTH: usize = 32;
 
 /// Why a `.torrent` file was rejected.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -463,6 +495,60 @@ impl Metainfo {
         })
     }
 
+    /// The same torrent with some of its files kept under other paths
+    /// below the download directory: `places` gives the number of a file
+    /// and its new path, the top directory included. Nothing else about
+    /// the torrent changes: its hashes, what peers are told, and the paths
+    /// a web seed is asked for stay the torrent's own. A file given the
+    /// path the torrent itself has for it is simply back where it was.
+    ///
+    /// Refused where a path is not safe to make, or where two files would
+    /// share a place.
+    pub fn placed(&self, places: &[(usize, PathBuf)]) -> Result<Metainfo, PlaceError> {
+        let mut placed = self.clone();
+        for (index, path) in places {
+            let entry = placed.files.get_mut(*index).filter(|entry| !entry.padding).ok_or(PlaceError::NoSuchFile(*index))?;
+            let shown = || PlaceError::Unsafe(path.display().to_string());
+            let parts: Vec<_> = path.components().collect();
+            let fine = |part: &std::path::Component<'_>| match part {
+                std::path::Component::Normal(name) => {
+                    name.len() <= 255 && name.to_str().is_some_and(|name| name != crate::storage::ASIDE_DIR && component(name.as_bytes()).is_ok())
+                }
+                _ => false,
+            };
+            // Compared as written: `a/./b` and `a//b` are not taken for `a/b`.
+            let plain = path.to_str().is_some_and(|text| text.split('/').count() == parts.len());
+            if parts.is_empty() || parts.len() > MAX_PLACE_DEPTH + 1 || path.as_os_str().len() > MAX_PLACE_LENGTH || !plain || !parts.iter().all(fine) {
+                return Err(shown());
+            }
+            let own = entry.origin.take().unwrap_or_else(|| entry.path.clone());
+            entry.path = path.clone();
+            entry.origin = (own != *path).then_some(own);
+        }
+        // No two files in one place, and none where another needs a directory.
+        let mut paths: Vec<&PathBuf> = placed.files.iter().filter(|entry| !entry.padding).map(|entry| &entry.path).collect();
+        paths.sort();
+        if let Some(both) = paths.windows(2).find(|both| both[1].starts_with(both[0])) {
+            return Err(PlaceError::Clash(both[0].display().to_string()));
+        }
+        // The other reading of a torrent with both kinds of hashes tells
+        // of the same files, without the padding between them.
+        if let Some(twin) = placed.twin.as_deref_mut() {
+            let real = placed.files.iter().filter(|entry| !entry.padding);
+            for (entry, other) in real.zip(twin.files.iter_mut().filter(|entry| !entry.padding)) {
+                (other.path, other.origin) = (entry.path.clone(), entry.origin.clone());
+            }
+        }
+        Ok(placed)
+    }
+
+    /// The files kept under another path than the torrent's own, as
+    /// [`Metainfo::placed`] takes them.
+    pub fn places(&self) -> Vec<(usize, PathBuf)> {
+        let moved = self.files.iter().enumerate().filter(|(_, entry)| entry.origin.is_some());
+        moved.map(|(index, entry)| (index, entry.path.clone())).collect()
+    }
+
     /// The bytes of a `.torrent` file with its trackers replaced by
     /// `tiers`. Everything else is kept byte for byte, so the torrent
     /// stays the same one.
@@ -616,7 +702,7 @@ fn files_v2(root: &Dict<'_>, info: &Dict<'_>, name: &str, piece_length: u32) -> 
     for (parts, length, pieces_root) in leaves {
         let mut path = if single { PathBuf::new() } else { PathBuf::from(name) };
         path.extend(parts);
-        files.push(FileEntry { path, length, offset, padding: false });
+        files.push(FileEntry { path, length, offset, padding: false, origin: None });
         total = total.checked_add(length).ok_or(Error::Invalid("total length"))?;
         offset = length.div_ceil(piece).checked_mul(piece).and_then(|padded| offset.checked_add(padded)).ok_or(Error::Invalid("total length"))?;
         if length == 0 {
@@ -679,7 +765,7 @@ fn files(info: &Dict<'_>, name: &str) -> Result<(Vec<FileEntry>, u64), Error> {
     match (info.get("length"), info.get("files")) {
         (Some(len), None) => {
             let len = length(len)?;
-            let file = FileEntry { path: PathBuf::from(name), length: len, offset: 0, padding: false };
+            let file = FileEntry { path: PathBuf::from(name), length: len, offset: 0, padding: false, origin: None };
             Ok((vec![file], len))
         }
         (None, Some(list)) => {
@@ -695,7 +781,7 @@ fn files(info: &Dict<'_>, name: &str) -> Result<(Vec<FileEntry>, u64), Error> {
                     path.push(component(part.as_bytes().ok_or(Error::Invalid("path"))?)?);
                 }
                 let padding = entry.get("attr").and_then(Value::as_bytes).is_some_and(|attr| attr.contains(&b'p'));
-                files.push(FileEntry { path, length: len, offset, padding });
+                files.push(FileEntry { path, length: len, offset, padding, origin: None });
                 offset = offset.checked_add(len).ok_or(Error::Invalid("total length"))?;
             }
             Ok((files, offset))
@@ -798,6 +884,46 @@ mod tests {
     }
 
     #[test]
+    fn keeps_files_under_other_paths() {
+        let files = [("dir/x.txt", 10_000u64), ("dir/sub/y.txt", 30_000)];
+        let list: String = files
+            .iter()
+            .map(|(path, length)| {
+                let parts: String = path.split('/').map(|part| format!("{}:{part}", part.len())).collect();
+                format!("d6:lengthi{length}e4:pathl{parts}ee")
+            })
+            .collect();
+        let pieces = "x".repeat(40);
+        let file = format!("d4:infod5:filesl{list}e4:name3:top12:piece lengthi32768e6:pieces40:{pieces}ee");
+        let meta = Metainfo::from_bytes(file.as_bytes()).unwrap();
+        assert!(meta.places().is_empty());
+
+        let placed = meta.placed(&[(1, "other/deep/z.txt".into())]).unwrap();
+        assert_eq!(placed.files[1].path, PathBuf::from("other/deep/z.txt"));
+        assert_eq!(placed.files[1].named(), std::path::Path::new("top/dir/sub/y.txt"));
+        assert_eq!(placed.places(), [(1, PathBuf::from("other/deep/z.txt"))]);
+        assert_eq!((placed.info_hash, &placed.info), (meta.info_hash, &meta.info), "the torrent is the same one");
+        // Placed again, the name the torrent gave is still known; given
+        // that name back, the file is where it was.
+        let again = placed.placed(&[(1, "top/y".into())]).unwrap();
+        assert_eq!(again.files[1].named(), std::path::Path::new("top/dir/sub/y.txt"));
+        assert_eq!(again.placed(&[(1, "top/dir/sub/y.txt".into())]).unwrap(), meta);
+
+        for bad in ["", "/etc/x", "../x", "a/../x", "a/./x", "a//x", "a/", ".athelion-skipped/x", "a/.athelion-skipped", "a\\b", "a\nb"] {
+            assert_eq!(meta.placed(&[(0, bad.into())]), Err(PlaceError::Unsafe(bad.into())), "{bad:?}");
+        }
+        assert!(matches!(meta.placed(&[(0, "n".repeat(256).into())]), Err(PlaceError::Unsafe(_))));
+        assert_eq!(meta.placed(&[(2, "x".into())]), Err(PlaceError::NoSuchFile(2)));
+        // Two files in one place, or one where the other needs a directory.
+        assert!(matches!(meta.placed(&[(0, "top/dir/sub/y.txt".into())]), Err(PlaceError::Clash(_))));
+        assert!(matches!(meta.placed(&[(0, "top/dir/sub".into())]), Err(PlaceError::Clash(_))));
+        assert!(matches!(meta.placed(&[(1, "top/dir/x.txt/y".into())]), Err(PlaceError::Clash(_))));
+        // Changing places at once is fine.
+        let swapped = meta.placed(&[(0, "top/dir/sub/y.txt".into()), (1, "top/dir/x.txt".into())]).unwrap();
+        assert_eq!(swapped.files[0].path, PathBuf::from("top/dir/sub/y.txt"));
+    }
+
+    #[test]
     fn replaces_the_trackers_and_nothing_else() {
         let file = b"d8:announce20:http://old.test/path7:comment4:mock4:infod6:lengthi3e4:name1:a12:piece lengthi16384e6:pieces20:aaaaaaaaaaaaaaaaaaaae8:url-listl17:http://seed.test/ee";
         let before = Metainfo::from_bytes(file).unwrap();
@@ -822,7 +948,7 @@ mod tests {
         assert_eq!(meta.piece_length, 16384);
         assert_eq!(meta.pieces.len(), 3);
         assert_eq!(meta.total_length, 40_000);
-        assert_eq!(meta.files, [FileEntry { path: "a.bin".into(), length: 40_000, offset: 0, padding: false }]);
+        assert_eq!(meta.files, [FileEntry { path: "a.bin".into(), length: 40_000, offset: 0, padding: false, origin: None }]);
         assert_eq!(meta.trackers, [["http://tracker.test/announce"]]);
         assert!(!meta.private);
     }
@@ -836,9 +962,9 @@ mod tests {
         assert_eq!(
             meta.files,
             [
-                FileEntry { path: "dir/x.txt".into(), length: 10_000, offset: 0, padding: false },
-                FileEntry { path: "dir/empty".into(), length: 0, offset: 10_000, padding: false },
-                FileEntry { path: "dir/sub/y.txt".into(), length: 30_000, offset: 10_000, padding: false },
+                FileEntry { path: "dir/x.txt".into(), length: 10_000, offset: 0, padding: false, origin: None },
+                FileEntry { path: "dir/empty".into(), length: 0, offset: 10_000, padding: false, origin: None },
+                FileEntry { path: "dir/sub/y.txt".into(), length: 30_000, offset: 10_000, padding: false, origin: None },
             ]
         );
     }
