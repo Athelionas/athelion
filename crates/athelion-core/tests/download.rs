@@ -3604,7 +3604,7 @@ async fn measure_a_download_from_several_peers() {
     let peers: Vec<SocketAddr> = seeding.iter().map(|(session, _)| SocketAddr::from(([127, 0, 0, 1], session.port()))).collect();
     let session = Session::bind("127.0.0.1:0".parse().unwrap(), settings()).await.unwrap();
     let (before, started) = (ticks(), std::time::Instant::now());
-    let mut leech = start(&session, &meta, &leech_dir, peers);
+    let leech = start(&session, &meta, &leech_dir, peers);
     leech.wait_complete().await.unwrap();
     let (took, used) = (started.elapsed().as_secs_f64(), ticks() - before);
     println!(
