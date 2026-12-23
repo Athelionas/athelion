@@ -161,7 +161,7 @@ pub struct Dht {
 
 impl Default for Dht {
     fn default() -> Self {
-        Dht { enabled: true, bootstrap: athelion_core::dht::Config::default().bootstrap }
+        Dht { enabled: true, bootstrap: athelion_core::dht::Config::public_bootstrap().bootstrap }
     }
 }
 

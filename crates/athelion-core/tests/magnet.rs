@@ -51,12 +51,7 @@ async fn session(dht_bootstrap: Option<Vec<String>>) -> Session {
     let settings = {
         let mut it = Settings::default();
         it.policy = Policy::default().with_private_addresses(true);
-        it.dht = dht_bootstrap.map(|bootstrap| {
-            let mut it = dht::Config::default();
-            it.bootstrap = bootstrap;
-            it.nodes = Vec::new();
-            it
-        });
+        it.dht = dht_bootstrap.map(|bootstrap| dht::Config::new(bootstrap, Vec::new()));
         it
     };
     Session::bind("127.0.0.1:0".parse().unwrap(), settings).await.unwrap()

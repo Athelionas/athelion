@@ -74,7 +74,6 @@ const READ_TIMEOUT: Duration = Duration::from_secs(150);
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(90);
 /// A peer that owes us blocks and sends none for this long is dropped.
 const SNUB_TIMEOUT: Duration = Duration::from_secs(60);
-/// Choking is re-evaluated every tick, the optimistic unchoke every third.
 /// Failed pieces remembered until they arrive intact.
 const MAX_SUSPECT_PIECES: usize = 64;
 /// Cancelled requests remembered per peer until their turn in the queue.
@@ -2832,9 +2831,6 @@ fn block_at(meta: &Metainfo, index: u32, slot: usize) -> Block {
     Block { index, begin, length: BLOCK_SIZE.min(meta.data_len(index) - begin) }
 }
 
-/// How a connection is opened: as the session is set up, except that a
-/// peer said to prefer obfuscation is offered it first where it would
-/// otherwise be dialled in the clear. Such a peer may refuse anything else.
 /// The pieces a peer at `ip` may fetch while choked (BEP 6): up to
 /// [`ALLOWED_FAST`] of them, the same ones for every address in its /24
 /// network and for nobody else.

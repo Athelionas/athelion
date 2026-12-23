@@ -451,6 +451,23 @@ fn tell(events: &mpsc::Sender<Event>, event: Event) {
     }
 }
 
+/// The version of the crate as the four characters of a peer id: major,
+/// minor and patch, one character each, and a zero.
+fn version_digits() -> [u8; 4] {
+    let digit = |text: &str| b"0123456789abcdefghijklmnopqrstuvwxyz"[text.parse::<usize>().unwrap_or(0).min(35)];
+    [digit(env!("CARGO_PKG_VERSION_MAJOR")), digit(env!("CARGO_PKG_VERSION_MINOR")), digit(env!("CARGO_PKG_VERSION_PATCH")), b'0']
+}
+
+// The handles are shared between tasks and threads by the programs
+// that use the crate: that they can be is part of the interface.
+const _: () = {
+    const fn shared<T: Send + Sync>() {}
+    shared::<Session>();
+    shared::<Torrent>();
+    shared::<Settings>();
+    shared::<crate::torrent::Options>();
+};
+
 impl Session {
     /// Starts listening for peers on `addr`. Port 0 picks a free port.
     pub async fn bind(addr: SocketAddr, settings: Settings) -> std::io::Result<Self> {
@@ -533,7 +550,8 @@ impl Session {
         if let Some(mapping) = settings.port_mapping {
             tasks.push(tokio::spawn(natpmp::keep_mapped(port, mapping.gateway, mapped_port.clone())));
         }
-        let mut peer_id = *b"-AT0001-000000000000";
+        let mut peer_id = *b"-AT0000-000000000000";
+        peer_id[3..7].copy_from_slice(&version_digits());
         for byte in &mut peer_id[if settings.anonymous { 0 } else { 8 }..] {
             *byte = b"0123456789abcdefghijklmnopqrstuvwxyz"[rand::random_range(0..36)];
         }
@@ -805,11 +823,9 @@ impl Drop for Session {
     }
 }
 
-/// Opens the socket peers connect to. An IPv6 address that stands for
-/// every address (`[::]`) takes IPv4 connections as well, whatever the
-/// system's default is.
-/// Listens for peers at `addr`. An IPv6 address takes IPv4 peers as well
-/// (which `[::]` then does), unless it is to be `only_v6`.
+/// Listens for peers at `addr`. An IPv6 address that stands for every
+/// address (`[::]`) takes IPv4 peers as well, whatever the system's
+/// default is, unless it is to be `only_v6`.
 fn listen(addr: SocketAddr, only_v6: bool) -> std::io::Result<TcpListener> {
     let socket = socket2::Socket::new(socket2::Domain::for_address(addr), socket2::Type::STREAM, Some(socket2::Protocol::TCP))?;
     if addr.is_ipv6() {

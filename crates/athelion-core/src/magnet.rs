@@ -43,6 +43,14 @@ pub struct Magnet {
     pub select_only: Vec<(usize, usize)>,
 }
 
+impl std::str::FromStr for Magnet {
+    type Err = Error;
+
+    fn from_str(uri: &str) -> Result<Self, Error> {
+        Magnet::parse(uri)
+    }
+}
+
 impl Magnet {
     /// The files the link does not ask for, of a torrent with `files` of
     /// them. A selection that names no file of the torrent is no

@@ -66,7 +66,7 @@ const ADDRESS_VOTES: usize = 16;
 const ADDRESS_QUORUM: usize = 10;
 
 /// Where the DHT finds its first nodes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Config {
     /// Nodes used to join the network, as `host:port`. They are contacted
@@ -77,8 +77,18 @@ pub struct Config {
     pub nodes: Vec<SocketAddr>,
 }
 
-impl Default for Config {
-    fn default() -> Self {
+impl Config {
+    /// A configuration that joins the network through `bootstrap`, given
+    /// as `host:port`, and through the `nodes` of an earlier run.
+    pub fn new(bootstrap: Vec<String>, nodes: Vec<SocketAddr>) -> Self {
+        Config { bootstrap, nodes }
+    }
+
+    /// A configuration that joins through the hosts commonly used for
+    /// it. They are run by third parties, who learn the address of every
+    /// host that asks them, so that they are used only where a program
+    /// says so by calling this.
+    pub fn public_bootstrap() -> Self {
         let nodes = ["router.bittorrent.com:6881", "dht.transmissionbt.com:6881", "dht.libtorrent.org:25401"];
         Config { bootstrap: nodes.map(str::to_owned).to_vec(), nodes: Vec::new() }
     }

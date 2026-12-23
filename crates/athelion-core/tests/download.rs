@@ -135,7 +135,7 @@ async fn spawn_tracker(peer: SocketAddr, announces: Arc<Mutex<Vec<String>>>) -> 
                 continue;
             }
             assert!(request.starts_with("GET /announce?info_hash="), "{request}");
-            for expected in ["&peer_id=-AT0001-", "&port=", "&compact=1", "&uploaded=", "&left=", "&supportcrypto=1"] {
+            for expected in ["&peer_id=-AT", "&port=", "&compact=1", "&uploaded=", "&left=", "&supportcrypto=1"] {
                 assert!(request.contains(expected), "missing {expected} in {request}");
             }
             let event = request.split_once("&event=").map_or("none", |(_, rest)| rest.split([' ', '&']).next().unwrap());

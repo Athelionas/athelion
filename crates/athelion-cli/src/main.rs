@@ -69,7 +69,7 @@ fn main() -> ExitCode {
             let settings = {
                 let mut it = Settings::default();
                 it.policy = Policy::default().with_private_addresses(allow_private);
-                it.dht = use_dht.then(dht::Config::default);
+                it.dht = use_dht.then(dht::Config::public_bootstrap);
                 it.local_discovery = local_discovery;
                 it.port_mapping = port_mapping.then(athelion_core::session::PortMapping::default);
                 it.utp = utp;

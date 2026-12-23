@@ -204,12 +204,7 @@ async fn run(config_path: &Path) -> Result<(), AnyError> {
     settings.banned_ranges = db.banned_ranges()?.iter().filter_map(|range| range.parse().ok()).collect();
     settings.policy = Policy::default().with_private_addresses(config.trackers.allow_private_addresses);
     settings.dht = match config.dht.enabled {
-        true => Some({
-            let mut it = dht::Config::default();
-            it.bootstrap = config.dht.bootstrap.clone();
-            it.nodes = db.dht_nodes()?;
-            it
-        }),
+        true => Some(dht::Config::new(config.dht.bootstrap.clone(), db.dht_nodes()?)),
         false => None,
     };
     let session = match Session::bind(config.peers.listen, settings.clone()).await {
