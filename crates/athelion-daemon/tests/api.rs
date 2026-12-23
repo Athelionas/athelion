@@ -151,7 +151,15 @@ async fn finishes_a_move_that_was_cut_short() {
     assert!(settled, "{:?}", manager.detail(&meta.info_hash).map(|detail| (detail.download_dir, detail.summary.state, detail.summary.error)));
     assert_eq!(std::fs::read(to.join("hello")).unwrap(), b"hello");
     assert!(!from.join("hello").exists() && !from.exists(), "the place it left is cleared");
-    let stored = db.torrents().unwrap();
+    // (The record follows what is shown by a moment.)
+    let mut stored = db.torrents().unwrap();
+    for _ in 0..100 {
+        if stored[0].record.moving_to.is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        stored = db.torrents().unwrap();
+    }
     assert_eq!((stored[0].record.download_dir.clone(), stored[0].record.moving_to.clone()), (to, None));
 }
 
