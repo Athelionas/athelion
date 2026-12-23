@@ -6,6 +6,8 @@ Changes that are not released yet are collected under "Unreleased".
 
 ## Unreleased
 
+## 0.7.0
+
 ### Added
 
 - Torrents can be made of data on the server in the web UI ("Make a

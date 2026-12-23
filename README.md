@@ -26,7 +26,7 @@ UI embedded in it, and a command-line tool.
 
 ## Status
 
-Version 0.6.1: the version is below 1.0, and
+Version 0.7.0: the version is below 1.0, and
 [CHANGELOG.md](CHANGELOG.md) says what each release changes. The tests of
 the workspace and of the web UI pass on Linux 7.3, and transfers were tried
 in both directions against libtorrent, an independent implementation. Not
@@ -159,8 +159,8 @@ other x86-64 distributions with glibc an archive of the programs with the
 unit, the settings file and the installation notes:
 
 ```sh
-gh attestation verify athelion-0.6.1-1-x86_64.pkg.tar.zst --repo Athelionas/athelion
-pacman -U athelion-0.6.1-1-x86_64.pkg.tar.zst
+gh attestation verify athelion-0.7.0-1-x86_64.pkg.tar.zst --repo Athelionas/athelion
+pacman -U athelion-0.7.0-1-x86_64.pkg.tar.zst
 ```
 
 These files are built from the tag by the repository's release workflow
@@ -191,7 +191,7 @@ pacman -U athelion-*.pkg.tar.zst
 A release is built from its tag, with the release's own version number:
 
 ```sh
-git clone --branch v0.6.1 https://github.com/Athelionas/athelion.git
+git clone --branch v0.7.0 https://github.com/Athelionas/athelion.git
 cd athelion
 packaging/aur.sh https://github.com/Athelionas/athelion.git
 cd packaging/aur
