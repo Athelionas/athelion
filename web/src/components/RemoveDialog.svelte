@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { shutter } from '../lib/shut';
   import type { Torrent } from '../lib/api';
 
   let {
@@ -13,10 +14,11 @@
   let deleteData = $state(false);
 
   $effect(() => dialog.showModal());
+  const shut = shutter(() => dialog, () => oncancel());
 </script>
 
 <!-- Escape closes a dialog by itself in most browsers; said here too, for those where it does not. -->
-<dialog bind:this={dialog} onkeydown={(event) => event.key === 'Escape' && !event.defaultPrevented && dialog.close()} onclose={oncancel} aria-labelledby="remove-title">
+<dialog bind:this={dialog} onkeydown={(event) => event.key === 'Escape' && !event.defaultPrevented && shut()} onclose={shut} aria-labelledby="remove-title">
   <h2 id="remove-title">{torrents.length === 1 ? 'Remove this torrent?' : `Remove ${torrents.length} torrents?`}</h2>
   {#each torrents.slice(0, SHOWN) as torrent (torrent.id)}
     <p class="name">{torrent.name}</p>
@@ -28,7 +30,7 @@
   </label>
   <div class="actions">
     <!-- svelte-ignore a11y_autofocus -->
-    <button class="btn" autofocus onclick={() => dialog.close()}>Cancel</button>
+    <button class="btn" autofocus onclick={() => shut()}>Cancel</button>
     <button class="btn danger" onclick={() => onconfirm(deleteData)}>
       {deleteData ? 'Remove and delete files' : 'Remove'}
     </button>

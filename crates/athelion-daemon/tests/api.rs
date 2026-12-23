@@ -460,7 +460,15 @@ async fn settles_a_renaming_that_was_cut_short() {
     assert_eq!(paths, ["new/a", "new/b", "pack/c"]);
     assert!(!downloads.join("pack/b").exists(), "the second name of one file is gone");
     assert!(!downloads.join("pack/a").exists() && !downloads.join("new/c").exists(), "nothing was made anew");
-    let stored = db.torrents().unwrap();
+    // (The record follows what is shown by a moment.)
+    let mut stored = db.torrents().unwrap();
+    for _ in 0..100 {
+        if stored[0].record.renaming_to.is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        stored = db.torrents().unwrap();
+    }
     let places: Vec<(usize, PathBuf)> = vec![(0, "new/a".into()), (1, "new/b".into())];
     assert_eq!((stored[0].record.places.clone(), stored[0].record.renaming_to.clone()), (places, None));
 }

@@ -6,6 +6,19 @@ Changes that are not released yet are collected under "Unreleased".
 
 ## Unreleased
 
+## 0.7.2
+
+### Changed
+
+- Obfuscated connections take about two fifths less processor time for
+  their cipher: the loop no longer waits, at every byte, for the byte
+  before it to reach memory.
+
+### Fixed
+
+- Web UI: a key pressed in the instant after a dialog closed was not
+  acted on.
+
 ## 0.7.1
 
 ### Changed

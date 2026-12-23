@@ -1929,3 +1929,30 @@ test('after too many wrong passwords the form says to wait, even for the right o
     await daemon.stop();
   }
 });
+
+test('a key pressed in the instant after a dialog closes is acted on', async ({ app }) => {
+  // Faster than a hand: both keys within one turn of the page.
+  const twoKeys = (second: KeyboardEventInit) =>
+    app.evaluate((second) => {
+      const dialog = document.querySelector('dialog[open]')!;
+      dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { ...second, bubbles: true, cancelable: true }));
+    }, second);
+  await app.getByRole('button', { name: 'Settings', exact: true }).click();
+  await expect(app.locator('dialog[open] #settings-title')).toBeVisible();
+  await twoKeys({ key: 'a' });
+  await expect(app.locator('dialog[open] #add-title')).toBeVisible();
+  await expect(app.locator('dialog')).toHaveCount(1);
+  await twoKeys({ key: 'k', ctrlKey: true });
+  await expect(app.locator('dialog[open][aria-label="Commands"]')).toBeVisible();
+  await expect(app.locator('dialog')).toHaveCount(1);
+  // And once more into the same kind of dialog: it is a new one, and open.
+  await twoKeys({ key: 'k', ctrlKey: true });
+  await expect(app.locator('dialog[open][aria-label="Commands"]')).toBeVisible();
+  await app.keyboard.press('Escape');
+  await expect(app.locator('dialog')).toHaveCount(0);
+  // Left by a button, the same holds.
+  await app.keyboard.press('a');
+  await app.locator('dialog[open]').getByRole('button', { name: 'Cancel' }).click();
+  await expect(app.locator('dialog')).toHaveCount(0);
+});

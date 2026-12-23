@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { shutter } from '../lib/shut';
   // Makes a torrent of a file or directory that is on the server already,
   // in one of the places the daemon may save to. The daemon reads the data
   // once; what it made stays in its memory until it is fetched or dropped.
@@ -56,6 +57,7 @@
   }
 
   $effect(() => dialog.showModal());
+  const shut = shutter(() => dialog, () => onclose());
   $effect(() => {
     api
       .locations()
@@ -114,7 +116,7 @@
   const share = (one: Creation) => (one.total > 0 ? Math.floor((one.done * 100) / one.total) : 0);
 </script>
 
-<dialog bind:this={dialog} onkeydown={(event) => event.key === 'Escape' && !event.defaultPrevented && dialog.close()} onclose={onclose} aria-labelledby="create-title">
+<dialog bind:this={dialog} onkeydown={(event) => event.key === 'Escape' && !event.defaultPrevented && shut()} onclose={shut} aria-labelledby="create-title">
   <h2 id="create-title">Make a torrent</h2>
   <form onsubmit={submit}>
     <span class="label" id="create-from">Of what</span>
@@ -224,7 +226,7 @@
     {/if}
     {#if problem}<p class="hint problem" role="alert">{problem}</p>{/if}
     <div class="actions">
-      <button type="button" class="btn" onclick={() => dialog.close()}>Close</button>
+      <button type="button" class="btn" onclick={() => shut()}>Close</button>
       <button class="btn primary" disabled={!path || sending}>Make the torrent</button>
     </div>
   </form>

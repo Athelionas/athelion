@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { shutter } from '../lib/shut';
   import DirPicker from './DirPicker.svelte';
   import { api, type Inspected, type Locations } from '../lib/api';
   import * as fmt from '../lib/format';
@@ -60,6 +61,7 @@
   }
 
   $effect(() => dialog.showModal());
+  const shut = shutter(() => dialog, () => onclose());
   $effect(() => {
     api
       .locations()
@@ -80,7 +82,7 @@
 </script>
 
 <!-- Escape closes a dialog by itself in most browsers; said here too, for those where it does not. -->
-<dialog bind:this={dialog} onkeydown={(event) => event.key === 'Escape' && !event.defaultPrevented && dialog.close()} onclose={onclose} aria-labelledby="add-title">
+<dialog bind:this={dialog} onkeydown={(event) => event.key === 'Escape' && !event.defaultPrevented && shut()} onclose={shut} aria-labelledby="add-title">
   <h2 id="add-title">Add a torrent</h2>
   <form onsubmit={submit}>
     <span class="label">Torrent files</span>
@@ -166,7 +168,7 @@
         Start paused
       </label>
       <span class="spacer"></span>
-      <button type="button" class="btn" onclick={() => dialog.close()}>Cancel</button>
+      <button type="button" class="btn" onclick={() => shut()}>Cancel</button>
       <button class="btn primary" disabled={!ready}>
         {files.length + (valid ? 1 : 0) > 1 ? `Add ${files.length + (valid ? 1 : 0)} torrents` : 'Add'}
       </button>

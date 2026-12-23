@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { shutter } from '../lib/shut';
   // A list of everything that can be done, filtered by typing: Ctrl+K.
   import { ranked } from '../lib/match';
 
@@ -25,6 +26,7 @@
   const shown = $derived(asking ? [] : matches.slice(0, SHOWN));
 
   $effect(() => dialog.showModal());
+  const shut = shutter(() => dialog, () => onclose());
   $effect(() => {
     void query;
     at = 0;
@@ -40,7 +42,7 @@
       query = command.ask.initial ?? '';
       return;
     }
-    dialog.close();
+    shut();
     command.run();
   }
 
@@ -48,7 +50,7 @@
     const ask = asking?.ask;
     if (!ask) return;
     const value = query.trim();
-    dialog.close();
+    shut();
     ask.run(value);
   }
 
@@ -75,7 +77,7 @@
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
 <!-- Escape closes a dialog by itself in most browsers; said here too, for those where it does not. -->
-<dialog bind:this={dialog} onkeydown={(event) => event.key === 'Escape' && !event.defaultPrevented && dialog.close()} {onclose} aria-label="Commands" onclick={(event) => event.target === dialog && dialog.close()}>
+<dialog bind:this={dialog} onkeydown={(event) => event.key === 'Escape' && !event.defaultPrevented && shut()} onclose={shut} aria-label="Commands" onclick={(event) => event.target === dialog && shut()}>
   <!-- svelte-ignore a11y_autofocus -->
   <input
     type="text"

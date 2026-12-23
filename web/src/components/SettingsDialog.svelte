@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { shutter } from '../lib/shut';
   import { api, ApiError, type ApiToken, type Ban, type DaemonStatus, type LoginSession, type LabelInfo, type Network } from '../lib/api';
   import * as fmt from '../lib/format';
   import { loadLabels, run } from '../lib/state.svelte';
@@ -199,6 +200,7 @@
   let banAddress = $state('');
 
   $effect(() => dialog.showModal());
+  const shut = shutter(() => dialog, () => onclose());
 
   $effect(() => {
     api
@@ -380,10 +382,10 @@
 </script>
 
 <!-- Escape closes a dialog by itself in most browsers; said here too, for those where it does not. -->
-<dialog bind:this={dialog} onkeydown={(event) => event.key === 'Escape' && !event.defaultPrevented && dialog.close()} {onclose} aria-labelledby="settings-title">
+<dialog bind:this={dialog} onkeydown={(event) => event.key === 'Escape' && !event.defaultPrevented && shut()} onclose={shut} aria-labelledby="settings-title">
   <header>
     <h2 id="settings-title">Settings</h2>
-    <button class="icon-btn" onclick={() => dialog.close()} aria-label="Close settings"><Icon name="close" /></button>
+    <button class="icon-btn" onclick={() => shut()} aria-label="Close settings"><Icon name="close" /></button>
   </header>
   {#if status}
     <p class="status mono">

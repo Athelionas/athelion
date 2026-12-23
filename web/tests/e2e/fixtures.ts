@@ -62,7 +62,7 @@ export class Daemon {
       writeFileSync(
         config,
         `state_dir = "${this.dir}/state"\ndownload_dir = "${this.downloads}"\nallowed_dirs = ["${this.elsewhere}"]\n\n` +
-          `[api]\nlisten = "127.0.0.1:${apiPort}"\n\n[peers]\nlisten = "127.0.0.1:${peerPort}"\n\n[dht]\nenabled = false\n` +
+          `[api]\nlisten = "127.0.0.1:${apiPort}"\n\n[peers]\nlisten = "${options.peerHost ?? '127.0.0.1'}:${peerPort}"\n\n[dht]\n${options.dht ? `enabled = true\nbootstrap = ${JSON.stringify(options.dht)}` : 'enabled = false'}\n` +
           (options.privateAddresses ? '\n[trackers]\nallow_private_addresses = true\n' : ''),
       );
       if (attempt === 0) {
@@ -186,6 +186,10 @@ export class Daemon {
 
 export interface DaemonOptions {
   privateAddresses?: boolean;
+  /** The DHT is on, and first asks the nodes at these addresses (none: it waits to be asked). */
+  dht?: string[];
+  /** The loopback address the peer port listens on: the DHT keeps one node of an address. */
+  peerHost?: string;
 }
 
 export type Theme = 'dark' | 'light';

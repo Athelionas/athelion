@@ -367,6 +367,8 @@
 
   function onkeydown(event: KeyboardEvent) {
     if (app.auth !== 'in' || removing || adding || configuring || charting || reading || making || commanding || event.altKey) return;
+    // A key that a dialog took, such as the Escape that closed it, is the dialog's alone.
+    if (event.target instanceof Element && event.target.closest('dialog')) return;
     const field = event.target instanceof HTMLInputElement && event.target.type !== 'checkbox';
     const typing = field || event.target instanceof HTMLTextAreaElement;
     if (event.ctrlKey || event.metaKey) {

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { shutter } from '../lib/shut';
   // The transfer rates of all torrents together over the last minutes and
   // the last day, and what was transferred since the count began.
   import { api, type History } from '../lib/api';
@@ -13,6 +14,7 @@
   let problem = $state('');
 
   $effect(() => dialog.showModal());
+  const shut = shutter(() => dialog, () => onclose());
   $effect(() => {
     const load = () =>
       api
@@ -30,7 +32,7 @@
 </script>
 
 <!-- Escape closes a dialog by itself in most browsers; said here too, for those where it does not. -->
-<dialog bind:this={dialog} onkeydown={(event) => event.key === 'Escape' && !event.defaultPrevented && dialog.close()} onclose={onclose} aria-labelledby="history-title">
+<dialog bind:this={dialog} onkeydown={(event) => event.key === 'Escape' && !event.defaultPrevented && shut()} onclose={shut} aria-labelledby="history-title">
   <h2 id="history-title">Transfers</h2>
   <div class="spans" role="group" aria-label="The time shown">
     <button class="span" aria-pressed={span === 'recent'} onclick={() => (span = 'recent')}>Last 5 minutes</button>
@@ -56,7 +58,7 @@
   {/if}
   <div class="actions">
     <!-- svelte-ignore a11y_autofocus -->
-    <button class="btn" autofocus onclick={() => dialog.close()}>Close</button>
+    <button class="btn" autofocus onclick={() => shut()}>Close</button>
   </div>
 </dialog>
 

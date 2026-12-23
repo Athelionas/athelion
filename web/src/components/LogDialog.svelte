@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { shutter } from '../lib/shut';
   // The last lines of the daemon's log, newest first. The journal on the
   // host stays the log of record; this is what the daemon kept in memory.
   import { api, type LogLine } from '../lib/api';
@@ -12,6 +13,7 @@
   let onlyProblems = $state(false);
 
   $effect(() => dialog.showModal());
+  const shut = shutter(() => dialog, () => onclose());
   $effect(() => {
     const load = () =>
       api
@@ -29,7 +31,7 @@
 </script>
 
 <!-- Escape closes a dialog by itself in most browsers; said here too, for those where it does not. -->
-<dialog bind:this={dialog} onkeydown={(event) => event.key === 'Escape' && !event.defaultPrevented && dialog.close()} onclose={onclose} aria-labelledby="log-title">
+<dialog bind:this={dialog} onkeydown={(event) => event.key === 'Escape' && !event.defaultPrevented && shut()} onclose={shut} aria-labelledby="log-title">
   <h2 id="log-title">Log</h2>
   <label class="only"><input type="checkbox" bind:checked={onlyProblems} /> Warnings and errors only</label>
   {#if lines}
@@ -56,7 +58,7 @@
   {/if}
   <div class="actions">
     <!-- svelte-ignore a11y_autofocus -->
-    <button class="btn" autofocus onclick={() => dialog.close()}>Close</button>
+    <button class="btn" autofocus onclick={() => shut()}>Close</button>
   </div>
 </dialog>
 
