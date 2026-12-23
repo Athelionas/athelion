@@ -1,0 +1,17 @@
+post_install() {
+  cat <<'MSG'
+==> Athelion: finish the setup
+    1. Set the web UI password (at least 12 characters):
+         sudo -u athelion athelion-daemon set-password
+    2. Start the service:
+         systemctl enable --now athelion
+    3. Open http://127.0.0.1:8080, for example through an SSH tunnel:
+         ssh -L 8080:127.0.0.1:8080 <server>
+    See /usr/share/doc/athelion/INSTALL.md for a reverse proxy with HTTPS,
+    the firewall port and file access.
+MSG
+}
+
+post_upgrade() {
+  echo "==> Athelion: restart the service to run the new version: systemctl restart athelion"
+}

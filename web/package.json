@@ -1,0 +1,25 @@
+{
+  "name": "athelion-web",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "license": "GPL-3.0-or-later",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "check": "svelte-check --tsconfig ./tsconfig.json",
+    "test": "node --test tests/*.test.ts"
+  },
+  "packageManager": "pnpm@12.29.0",
+  "devDependencies": {
+    "@fontsource-variable/fraunces": "^5.3.2",
+    "@fontsource-variable/instrument-sans": "^5.3.1",
+    "@fontsource-variable/martian-mono": "^5.3.1",
+    "@sveltejs/ts-content-mapper": "^0.2.1",
+    "@sveltejs/vite-plugin-svelte": "^7.3.3",
+    "svelte": "^5.63.0",
+    "svelte-check": "^4.8.1",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.4"
+  }
+}

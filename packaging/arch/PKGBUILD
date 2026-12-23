@@ -1,0 +1,116 @@
+# Maintainer: Athelionas <7241355+Athelionas@users.noreply.github.com>
+#
+# Arch Linux package of Athelion. This file builds the commit that is
+# checked out in this repository (uncommitted changes are not packaged):
+#
+#     cd packaging/arch && makepkg --syncdeps --clean
+#     pacman -U athelion-*.pkg.tar.zst
+#
+# packaging/aur.sh derives from it the package definition for a published
+# release, which takes the source from a public repository instead: the two
+# blocks marked "local" are what differs.
+
+pkgname=athelion
+# >>> local: version and source
+# The version of Cargo.toml, the number of commits and the commit. Computed
+# here and not in pkgver(), which would rewrite this file at every build.
+_repository=$(git -C "$(dirname "$(realpath "${BASH_SOURCE[0]}")")" rev-parse --show-toplevel)
+pkgver=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' "$_repository/Cargo.toml")
+pkgver+=".r$(git -C "$_repository" rev-list --count HEAD).g$(git -C "$_repository" rev-parse --short=7 HEAD)"
+# <<< local
+pkgrel=1
+pkgdesc='BitTorrent client for servers with a web UI, written in Rust'
+arch=('x86_64' 'aarch64')
+license=('GPL-3.0-or-later')
+# ca-certificates holds the roots HTTPS trackers and web seeds are checked
+# against; namcap cannot see that use.
+depends=('libgcc' 'glibc' 'ca-certificates')
+# cargo: the distribution's rust package, or rustup, which then installs
+# the toolchain pinned in rust-toolchain.toml. nodejs and pnpm build the
+# web UI, which is embedded in the daemon.
+makedepends=('cargo' 'git' 'nodejs' 'pnpm')
+optdepends=('systemd: the athelion service')
+backup=('etc/athelion/config.toml')
+install=athelion.install
+# ring, used for TLS, does not link reliably with makepkg's LTO. The
+# release profile has no debug information to split off.
+options=('!lto' '!debug')
+
+# For another architecture than this machine's (CARCH=aarch64 makepkg) the
+# Rust target is named, and cargo needs to be told the linker and, for the
+# tests, an emulator; packaging/README.md has the variables. The host's
+# strip does not know the other architecture's binaries.
+_target=
+if [[ $CARCH != "$(uname -m)" ]]; then
+    _target="$CARCH-unknown-linux-gnu"
+    options+=('!strip')
+fi
+_out="target${_target:+/$_target}/release"
+
+prepare() {
+    # >>> local: extract
+    if [[ -n $(git -C "$_repository" status --porcelain) ]]; then
+        warning 'the repository has uncommitted changes, which are not packaged'
+    fi
+    rm -rf "$srcdir/$pkgname"
+    git -C "$_repository" archive --prefix="$pkgname/" HEAD | tar -x -C "$srcdir"
+    # <<< local
+    cd "$srcdir/$pkgname"
+    # Everything the build needs from the network, so that build() and
+    # check() run without it.
+    cargo fetch --locked --target "${_target:-$(rustc --print host-tuple)}"
+    (cd web && pnpm install --frozen-lockfile)
+}
+
+# The binaries must not name the build directory or the builder's home
+# directory, which panic locations would embed. makepkg's compiler flags
+# are this machine's; for another architecture the variables named for the
+# target apply instead.
+_build_environment() {
+    local cargo_home=${CARGO_HOME:-$HOME/.cargo} rustup_home=${RUSTUP_HOME:-$HOME/.rustup}
+    if [[ -n $_target ]]; then
+        unset CFLAGS CXXFLAGS LDFLAGS RUSTFLAGS
+    fi
+    export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$srcdir/$pkgname=/usr/src/$pkgname"
+    RUSTFLAGS+=" --remap-path-prefix=$cargo_home=/usr/src/cargo --remap-path-prefix=$rustup_home=/usr/src/rustup"
+    export CARGO_TARGET_DIR=target
+    # prepare() has fetched everything.
+    export CARGO_NET_OFFLINE=true
+}
+
+build() {
+    cd "$srcdir/$pkgname"
+    (cd web && pnpm build)
+    _build_environment
+    cargo build --frozen --release ${_target:+--target "$_target"} -p athelion-cli -p athelion-daemon --features athelion-daemon/webui
+}
+
+check() {
+    cd "$srcdir/$pkgname"
+    _build_environment
+    cargo test --frozen --workspace ${_target:+--target "$_target"} --features athelion-daemon/webui
+    # The web UI's own logic, with Node's built-in runner, and its screens
+    # in a headless Chromium where there is one (it is not required). The
+    # screens need a daemon this machine can run.
+    if [[ -z $_target ]]; then
+        export ATHELION_DAEMON="$srcdir/$pkgname/$_out/athelion-daemon"
+    fi
+    pnpm --dir web test
+}
+
+package() {
+    cd "$srcdir/$pkgname"
+    install -D -m 0755 -t "$pkgdir/usr/bin" "$_out/athelion" "$_out/athelion-daemon"
+    if grep -q -a -F -e "$srcdir" -e "$HOME" "$pkgdir/usr/bin/athelion" "$pkgdir/usr/bin/athelion-daemon"; then
+        error 'a binary names a directory of the build host'
+        return 1
+    fi
+    install -D -m 0644 packaging/systemd/athelion.service "$pkgdir/usr/lib/systemd/system/athelion.service"
+    install -D -m 0644 packaging/systemd/sysusers.conf "$pkgdir/usr/lib/sysusers.d/athelion.conf"
+    install -D -m 0644 packaging/systemd/tmpfiles.conf "$pkgdir/usr/lib/tmpfiles.d/athelion.conf"
+    # The settings of the service. Nothing in it is secret: the password
+    # and the tokens are in the state directory.
+    install -D -m 0644 packaging/config.toml "$pkgdir/etc/athelion/config.toml"
+    install -D -m 0644 -t "$pkgdir/usr/share/doc/$pkgname" README.md CHANGELOG.md
+    install -D -m 0644 packaging/README.md "$pkgdir/usr/share/doc/$pkgname/INSTALL.md"
+}

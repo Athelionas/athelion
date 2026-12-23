@@ -1,0 +1,15 @@
+# Athelion daemon configuration for the container image. Mount another file
+# over /etc/athelion/config.toml to change it.
+
+state_dir = "/var/lib/athelion/state"
+download_dir = "/var/lib/athelion/downloads"
+
+[api]
+# Inside the container the API listens on every address; who can reach it
+# is decided by how the port is published. Publish it on loopback only
+# (-p 127.0.0.1:8080:8080) unless a certificate is configured or a
+# TLS-terminating reverse proxy sits in front.
+listen = "0.0.0.0:8080"
+
+[peers]
+listen = "0.0.0.0:6881"

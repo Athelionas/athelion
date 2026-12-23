@@ -1,0 +1,5 @@
+# The toolchain the releases are built and checked with. A distribution's
+# build environment without rustup uses its own compiler instead.
+[toolchain]
+channel = "1.100"
+components = ["clippy", "rustfmt"]

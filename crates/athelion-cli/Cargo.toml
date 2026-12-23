@@ -1,0 +1,21 @@
+[package]
+name = "athelion-cli"
+description = "Command-line interface of the Athelion BitTorrent client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "athelion"
+path = "src/main.rs"
+
+[dependencies]
+athelion-core.workspace = true
+reqwest.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "signal"] }
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true

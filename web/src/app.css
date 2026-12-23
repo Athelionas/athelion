@@ -1,0 +1,267 @@
+:root {
+  color-scheme: dark;
+  --bg: #0c0e13;
+  --bg-raised: #13161e;
+  --bg-sunk: #090a0e;
+  --line: #242836;
+  --line-soft: #191c26;
+  --ink: #ece6d8;
+  --ink-dim: #9c978b;
+  --ink-faint: #615e57;
+  --sun: #f2a93b;
+  --sun-hot: #ffd27a;
+  --sun-ink: #1a1204;
+  --seed: #6fc7a4;
+  --err: #f0704f;
+  --check: #8fb3e8;
+  --glow: 0.17;
+  --grain: 0.07;
+  --font-display: 'Fraunces Variable', Georgia, serif;
+  --font-body: 'Instrument Sans Variable', system-ui, sans-serif;
+  --font-mono: 'Martian Mono Variable', ui-monospace, monospace;
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  /* The two lines of a chart of rates: told apart with every kind of
+     colour vision, on this surface and on the light one below. */
+  --plot-down: #d08a2a;
+  --plot-up: #6f9ee6;
+}
+
+/* Daylight: warm stone under a low sun. The page is a shade of clay, not
+   white; what is raised is lighter than it and what is sunk darker, with
+   lines dark enough to be seen. The sidebar stays in the dark, as the
+   horizon the sun stands over. */
+:root[data-theme='light'] {
+  color-scheme: light;
+  --bg: #e3dac8;
+  --bg-raised: #f2ebdc;
+  --bg-sunk: #d3c8b1;
+  --line: #b9ab8c;
+  --line-soft: #cfc4ab;
+  --ink: #1a1610;
+  --ink-dim: #4d4536;
+  --ink-faint: #6b614d;
+  --sun: #b4530a;
+  --sun-hot: #cf6a12;
+  --sun-ink: #fff5e2;
+  --seed: #12694c;
+  --err: #ad2e10;
+  --check: #234c90;
+  --glow: 0.34;
+  --grain: 0.1;
+  --plot-down: #b4530a;
+  --plot-up: #2f5fb0;
+}
+
+:root[data-theme='light'] nav {
+  color-scheme: dark;
+  --bg: #1b1713;
+  --bg-raised: #26201a;
+  --bg-sunk: #14110e;
+  --line: #3a3229;
+  --line-soft: #2a241d;
+  --ink: #f1e9d8;
+  --ink-dim: #b3a892;
+  --ink-faint: #81775f;
+  --sun: #f2a93b;
+  --sun-hot: #ffd27a;
+  --sun-ink: #1a1204;
+  --seed: #6fc7a4;
+  --err: #f0704f;
+  background:
+    radial-gradient(22rem 16rem at 0% 0%, color-mix(in srgb, var(--sun) 22%, transparent), transparent 70%),
+    var(--bg);
+  color: var(--ink);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font: 400 14px/1.45 var(--font-body);
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+
+/* A low sun beyond the top-left corner, with its halo and a fainter counter-glow. */
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: -2;
+  background:
+    radial-gradient(60rem 38rem at -6% -18%, color-mix(in srgb, var(--sun) calc(var(--glow) * 100%), transparent), transparent 68%),
+    radial-gradient(40rem 30rem at 108% 112%, color-mix(in srgb, var(--sun) calc(var(--glow) * 35%), transparent), transparent 70%);
+}
+
+/* Film grain keeps the large flat areas from looking sterile. */
+body::after {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  opacity: var(--grain);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .6 0 0 0 0 .6 0 0 0 0 .6 0 0 0 .9 0'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+#app {
+  height: 100%;
+}
+
+button,
+input {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+  border: 0;
+  background: none;
+  padding: 0;
+}
+
+:focus-visible {
+  outline: 2px solid var(--sun);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--sun) 40%, transparent);
+}
+
+/* For screen readers alone. */
+.sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-size: 0.82em;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+}
+
+.label {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  height: 36px;
+  padding: 0 0.95rem;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--bg-raised);
+  font-weight: 550;
+  white-space: nowrap;
+  transition:
+    border-color 0.15s,
+    background 0.15s,
+    transform 0.15s var(--ease);
+}
+
+.btn:hover {
+  border-color: var(--ink-faint);
+}
+
+.btn:active {
+  transform: scale(0.97);
+}
+
+.btn.primary {
+  background: var(--sun);
+  border-color: var(--sun);
+  color: var(--sun-ink);
+}
+
+.btn.primary:hover {
+  background: var(--sun-hot);
+  border-color: var(--sun-hot);
+}
+
+.btn.danger {
+  background: var(--err);
+  border-color: var(--err);
+  color: var(--sun-ink);
+}
+
+.btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  color: var(--ink-dim);
+  transition:
+    background 0.15s,
+    color 0.15s;
+}
+
+.icon-btn:hover {
+  background: color-mix(in srgb, var(--ink) 9%, transparent);
+  color: var(--ink);
+}
+
+.icon-btn.danger:hover {
+  background: color-mix(in srgb, var(--err) 18%, transparent);
+  color: var(--err);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* No control is smaller under a finger than 24 px either way (WCAG 2.2,
+   target size); the small text buttons of the detail panel grow to it. */
+@media (any-pointer: coarse) {
+  button,
+  select,
+  a[href],
+  input:not([type='checkbox'], [type='radio']),
+  label:has(input) {
+    min-width: 24px;
+    min-height: 24px;
+  }
+
+  /* A link or a label on a line of its own height would stay as low as
+     its text. */
+  a[href],
+  label:has(input) {
+    display: inline-flex;
+    align-items: center;
+  }
+}

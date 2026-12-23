@@ -1,0 +1,56 @@
+[Unit]
+Description=Athelion BitTorrent daemon
+Documentation=file:///usr/share/doc/athelion/INSTALL.md
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+User=athelion
+Group=athelion
+ExecStart=/usr/bin/athelion-daemon --config /etc/athelion/config.toml
+# Reads the TLS certificate again, if one is configured.
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5
+# The daemon announces its stop to trackers for a few seconds on shutdown.
+TimeoutStopSec=20
+# Downloads are readable by the athelion group and by nobody else.
+UMask=0027
+LimitNOFILE=65536
+
+# --- Sandboxing -----------------------------------------------------------
+# The service can write only below /var/lib/athelion. To download elsewhere,
+# add a drop-in (systemctl edit athelion) with e.g.:
+#   [Service]
+#   ReadWritePaths=/srv/torrents
+ProtectSystem=strict
+ReadWritePaths=/var/lib/athelion
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateUsers=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+# AF_UNIX is needed for name resolution through systemd-resolved.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+
+[Install]
+WantedBy=multi-user.target

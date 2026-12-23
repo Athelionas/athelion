@@ -1,0 +1,124 @@
+# Athelion daemon configuration.
+# Restart the service after changing this file: systemctl restart athelion
+
+# Database with the torrent list, resume data, password hash and sessions.
+state_dir = "/var/lib/athelion/state"
+
+# Where torrents are downloaded. If you change this, also allow the service
+# to write there with a drop-in (systemctl edit athelion):
+#   [Service]
+#   ReadWritePaths=/your/directory
+download_dir = "/var/lib/athelion/downloads"
+# Further directories a torrent may be saved or moved to from the web UI,
+# including what is below them. The service needs the same permission for
+# them as for another download directory (see above).
+allowed_dirs = []
+# Where a download is kept until it is complete; it is then moved to the
+# directory it was added for. Useful when something else reads the download
+# directory, a media server for instance, and should see whole files only.
+# On the same file system the move is a rename. A torrent added for data
+# that is in its place already is checked there. The service needs write
+# permission here too.
+#incomplete_dir = "/var/lib/athelion/incomplete"
+# A program run whenever a download completes: its path, then its
+# arguments. It runs as the service's user, without a shell, for at most
+# five minutes, and is told of the torrent in its environment alone:
+# ATHELION_ID, ATHELION_NAME and ATHELION_DIR. It is set here only, never
+# through the API, and must be reachable under the service's restrictions.
+#on_complete = ["/usr/local/bin/athelion-done"]
+# Set the room for a torrent's files apart on the disk when the torrent
+# starts (files that are left out excepted), so that a disk too small is
+# noticed at once and the files are less scattered. Off, the files take
+# up room only as data arrives.
+#reserve_space = false
+# A directory watched for torrent files. A file named *.torrent that is put
+# there is added with the defaults and then renamed to *.torrent.added, or
+# to *.torrent.refused with the reason in the log; nothing is deleted.
+# Whoever may write to this directory can add torrents without signing in,
+# so give that permission as carefully as an API token. The service needs
+# write permission here too, for the renaming.
+#watch_dir = "/var/lib/athelion/watch"
+
+[api]
+# Address of the web UI and API. Without a certificate it speaks plain
+# HTTP: keep it on loopback then and reach it through an SSH tunnel or a
+# TLS-terminating reverse proxy.
+listen = "127.0.0.1:8080"
+# Certificate chain and private key in PEM format. With both set, the UI and
+# API are served over HTTPS only, and `listen` may be a public address.
+# After a renewal run `systemctl reload athelion`.
+#tls_certificate = "/etc/athelion/tls/fullchain.pem"
+#tls_key = "/etc/athelion/tls/privkey.pem"
+# Set to true when the UI is served over HTTPS by a reverse proxy. Not
+# needed with a certificate above.
+secure_cookies = false
+# With a certificate above: tell browsers to use HTTPS alone for this host
+# name for a year. It holds for every port of the host name, so leave it
+# off if anything else there is served over plain HTTP.
+hsts = false
+# Addresses of reverse proxies whose X-Forwarded-For and X-Forwarded-Proto
+# headers are believed, for example ["127.0.0.1"]. Failed logins are then
+# counted per client instead of per proxy, and the session cookie is marked
+# Secure when the proxy reports HTTPS. Leave empty without a proxy: any
+# client could forge these headers.
+trusted_proxies = []
+
+[peers]
+# Address for incoming BitTorrent connections. Open this port in the
+# firewall for TCP (peers) and UDP (DHT), and forward it on the router for
+# best connectivity.
+# "[::]:6881" accepts IPv6 as well as IPv4, and also joins the IPv6 DHT.
+listen = "0.0.0.0:6881"
+# Do not tell peers and trackers which client this is. Private trackers
+# that admit only clients they know refuse it then; leave it off for them.
+#anonymous = false
+# A second address, with the same port, for a host that is to be reached
+# at one IPv4 and one IPv6 address and at no other: an address of the
+# other kind than the one in `listen`. Unset, there is one address.
+#also_listen = "2001:db8::10"
+# Obfuscation of peer connections (Message Stream Encryption). It hides
+# the protocol from simple traffic inspection; it is not strong encryption
+# and does not authenticate the peer.
+#   "allow"   accept obfuscated connections, connect in the clear
+#   "prefer"  also try obfuscation first on outgoing connections
+#   "require" refuse every connection that is not obfuscated
+encryption = "prefer"
+# Speak uTP beside TCP, on the UDP port with the same number as the one
+# above. Peers may then connect over UDP, and uTP is tried where TCP fails
+# or is slow to answer. uTP slows down when it delays other traffic.
+utp = true
+# Try uTP before TCP on outgoing connections. uTP gives way to other
+# traffic on the line, and is slower for it.
+utp_first = false
+# Peer connections for all torrents together. Each torrent uses at most 50.
+max_connections = 500
+# Also look for peers on the local network (multicast to 239.192.152.143,
+# UDP port 6771, which must then be open for incoming datagrams). Every
+# host on that network can see which torrents this one takes part in, and
+# can make it try a connection to any address there. Private torrents
+# never use it.
+local_discovery = false
+# Ask the router of the local network to pass the port above on from its
+# public address (NAT-PMP, or UPnP where the router speaks only that),
+# instead of forwarding it by hand. This opens
+# the port to the Internet for as long as the daemon runs; the mapping is
+# withdrawn when it stops, or lapses within an hour if it is killed.
+port_mapping = false
+
+[trackers]
+# Refuse trackers and peers on loopback, private and link-local addresses,
+# which a hostile torrent could use to probe the local network.
+allow_private_addresses = false
+
+[dht]
+# The distributed hash table finds peers without a tracker and is needed
+# for magnet links that name none. It makes this host's address visible to
+# other DHT nodes. Private torrents never use it.
+enabled = true
+# Nodes contacted at start-up to join the network. They are operated by
+# third parties.
+bootstrap = [
+    "router.bittorrent.com:6881",
+    "dht.transmissionbt.com:6881",
+    "dht.libtorrent.org:25401",
+]

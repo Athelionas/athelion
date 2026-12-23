@@ -1,0 +1,42 @@
+# The checks of every commit on main and of every pull request, in the
+# container the releases are built in (tools/ci.sh): the web UI's types and
+# build, formatting, clippy, the documentation of the library, the release
+# build, the tests of the workspace, and the tests of the web UI in a
+# headless Chromium against the daemon of that build.
+#
+# Nothing here has write access or a secret. Actions are pinned to commits
+# (the comment names the version).
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Build, lints and tests
+    runs-on: ubuntu-24.04
+    container: docker.io/library/archlinux:base-devel
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Install git (the checkout needs it for a repository)
+        run: pacman -Syu --noconfirm --needed git
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Checks
+        run: tools/ci.sh

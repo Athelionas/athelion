@@ -1,0 +1,7 @@
+target
+**/node_modules
+web/dist
+packaging/arch/pkg
+packaging/arch/src
+packaging/arch/*.pkg.tar.zst
+.git

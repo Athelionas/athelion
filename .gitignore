@@ -1,0 +1,5 @@
+/target
+/packaging/binaries/
+# Working notes of the maintainer; not part of the repository.
+/LIMITATIONS.md
+*.swp

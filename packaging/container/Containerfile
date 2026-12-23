@@ -1,0 +1,30 @@
+# Builds an image that runs the Athelion daemon with its web UI.
+#
+#   podman build -f packaging/container/Containerfile -t athelion .
+#
+# The base images come from a public registry; in a government project they
+# require a compliance review, like any third-party component, and should
+# be pinned by digest once approved.
+
+FROM docker.io/library/archlinux:base-devel AS build
+RUN pacman -Syu --noconfirm rust nodejs pnpm && pacman -Scc --noconfirm
+WORKDIR /src
+COPY . .
+RUN cd web && pnpm install --frozen-lockfile && pnpm build
+RUN cargo build --release --locked -p athelion-daemon --features webui
+
+FROM docker.io/library/archlinux:base
+RUN useradd --system --uid 968 --home-dir /var/lib/athelion --shell /usr/bin/nologin athelion \
+    && install -d -o athelion -g athelion -m 750 /var/lib/athelion /var/lib/athelion/downloads \
+    && install -d -m 755 /etc/athelion
+COPY --from=build /src/target/release/athelion-daemon /usr/bin/athelion-daemon
+COPY packaging/container/config.toml /etc/athelion/config.toml
+USER athelion
+# State (database, password hash) and downloads; keep it on a volume.
+VOLUME /var/lib/athelion
+# 8080: web UI and API (plain HTTP, publish it on loopback only).
+# 6881: peers (TCP) and the DHT (UDP).
+EXPOSE 8080/tcp 6881/tcp 6881/udp
+STOPSIGNAL SIGTERM
+ENTRYPOINT ["/usr/bin/athelion-daemon"]
+CMD ["--config", "/etc/athelion/config.toml"]

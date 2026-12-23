@@ -1,0 +1,49 @@
+# Changelog
+
+The notes of every release, newest first. Versions below 1.0 raise the minor
+number for anything an operator can notice, and the patch number for fixes.
+Changes that are not released yet are collected under "Unreleased".
+
+## Unreleased
+
+## 0.1.0
+
+The first release: a BitTorrent client for servers in pure Rust, with a
+daemon, an HTTP API, a web UI embedded in the daemon, and a command-line
+tool.
+
+### Added
+
+- **Protocol.** Torrent files and magnet links (also `ws`, `xs`, `so` and
+  `x.pe`); BitTorrent v1, v2 and hybrid torrents, the latter in both of
+  their swarms; trackers over HTTP(S) and UDP with tiers and scrape; the
+  DHT over IPv4 and IPv6; peer exchange; local peer discovery; web seeds;
+  the fast extension; uTP beside TCP, with hole punching; obfuscation of
+  peer connections (`allow`, `prefer`, `require`); port mapping with
+  NAT-PMP and UPnP.
+- **Torrents.** Selection of files and three priorities; download in order
+  and first and last pieces first; re-checking; moving of the data; a
+  directory for incomplete downloads; a watched directory; a download
+  queue; seeding limits by ratio, time and inactivity; one label with shared limits,
+  a colour and a directory, and several tags; peers added by hand.
+- **Limits.** Rates for everything, per label, per torrent and per peer;
+  alternative rates on a schedule; a limit on connections; banned
+  addresses and ranges.
+- **Daemon.** State in one database; one account with an Argon2id password
+  hash, sessions that end when unused, and revocable API tokens; HTTPS
+  with a certificate of its own or behind a reverse proxy; a program run
+  when a download completes (`on_complete`, configuration file only);
+  room reserved for files at the start (`reserve_space`); an anonymous
+  mode (`[peers] anonymous`).
+- **Web UI.** The list with search, filters by state, label and tag, and
+  actions on several torrents; details with files, peers, trackers, web
+  seeds and rates; charts of the transfer rates and totals; the settings,
+  including the network's; the last lines of the log; a command palette
+  and keyboard shortcuts; a light and a dark theme.
+- **Command line.** `athelion` downloads, shows and creates torrents by
+  itself, and `athelion remote` manages a running daemon with a token.
+- **Library.** `athelion-core` is the protocol engine as a crate of its
+  own; its interface is not stable yet.
+- **Packaging.** An Arch Linux package with a hardened systemd unit and a
+  dedicated user, and an archive of the programs for other x86-64
+  distributions with glibc.

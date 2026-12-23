@@ -1,0 +1,263 @@
+//! Daemon configuration, read from a TOML file.
+
+use std::net::{IpAddr, SocketAddr};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    /// Directory for the daemon's database. Created with mode 0700.
+    pub state_dir: PathBuf,
+    /// Directory into which torrents are downloaded.
+    pub download_dir: PathBuf,
+    /// Further directories that a torrent may be saved or moved to through
+    /// the API, including what is below them.
+    #[serde(default)]
+    pub allowed_dirs: Vec<PathBuf>,
+    /// Where a download is kept until it is complete; it is then moved to
+    /// the directory it was added for. Unset, it is downloaded in place.
+    #[serde(default)]
+    pub incomplete_dir: Option<PathBuf>,
+    /// A directory whose `*.torrent` files are added as they appear.
+    #[serde(default)]
+    pub watch_dir: Option<PathBuf>,
+    /// A program run whenever a download completes: its path, then its
+    /// arguments. It can be set here alone, never through the API.
+    #[serde(default)]
+    pub on_complete: Vec<String>,
+    /// Set the room for the files of a torrent apart on the disk when it
+    /// starts, instead of letting the files grow as data arrives.
+    #[serde(default)]
+    pub reserve_space: bool,
+    #[serde(default)]
+    pub api: Api,
+    #[serde(default)]
+    pub peers: Peers,
+    #[serde(default)]
+    pub trackers: Trackers,
+    #[serde(default)]
+    pub dht: Dht,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Api {
+    /// Address of the HTTP API. Without a certificate it speaks plain HTTP,
+    /// so anything other than loopback should then sit behind a
+    /// TLS-terminating reverse proxy.
+    pub listen: SocketAddr,
+    /// Certificate chain and private key in PEM format. With both set the
+    /// API is served over HTTPS only.
+    pub tls_certificate: Option<PathBuf>,
+    pub tls_key: Option<PathBuf>,
+    /// Mark the session cookie `Secure`. Enable when served over HTTPS.
+    /// A trusted proxy that reports HTTPS has the same effect.
+    pub secure_cookies: bool,
+    /// With a certificate, tell browsers to use HTTPS alone for this host
+    /// name for a year (`Strict-Transport-Security`). Off by default, as
+    /// it holds for every port of the host name, not only this one.
+    pub hsts: bool,
+    /// Addresses of reverse proxies whose `X-Forwarded-For` and
+    /// `X-Forwarded-Proto` headers are believed. Empty by default: the
+    /// headers are then ignored, as any client could forge them.
+    pub trusted_proxies: Vec<IpAddr>,
+}
+
+impl Default for Api {
+    fn default() -> Self {
+        Api { listen: ([127, 0, 0, 1], 8080).into(), tls_certificate: None, tls_key: None, secure_cookies: false, hsts: false, trusted_proxies: Vec::new() }
+    }
+}
+
+/// See `athelion_core::mse::Encryption`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Encryption {
+    Allow,
+    #[default]
+    Prefer,
+    Require,
+}
+
+impl From<Encryption> for athelion_core::mse::Encryption {
+    fn from(mode: Encryption) -> Self {
+        match mode {
+            Encryption::Allow => Self::Allow,
+            Encryption::Prefer => Self::Prefer,
+            Encryption::Require => Self::Require,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Peers {
+    /// Address on which other BitTorrent peers connect.
+    pub listen: SocketAddr,
+    /// A second address for them, with the same port: an IPv6 address
+    /// beside an IPv4 one in `listen`, or the other way round.
+    pub also_listen: Option<std::net::IpAddr>,
+    /// Do not tell peers and trackers which client this is.
+    #[serde(default)]
+    pub anonymous: bool,
+    /// Obfuscation of peer connections: `allow` accepts it, `prefer`
+    /// also tries it first on outgoing connections, `require` refuses
+    /// everything else.
+    pub encryption: Encryption,
+    /// Speak uTP beside TCP, on the UDP port with the same number.
+    pub utp: bool,
+    /// Try uTP before TCP on outgoing connections, not after it.
+    pub utp_first: bool,
+    /// Peer connections for all torrents together.
+    pub max_connections: usize,
+    /// Also look for peers on the local network by multicast. Every host
+    /// there can then see which torrents this one takes part in.
+    pub local_discovery: bool,
+    /// Ask the router of the local network (NAT-PMP, else UPnP) to pass the port on
+    /// from its public address, instead of forwarding it by hand.
+    pub port_mapping: bool,
+}
+
+impl Default for Peers {
+    fn default() -> Self {
+        Peers {
+            listen: ([0, 0, 0, 0], 6881).into(),
+            also_listen: None,
+            anonymous: false,
+            encryption: Encryption::default(),
+            utp: true,
+            utp_first: false,
+            max_connections: athelion_core::session::DEFAULT_MAX_CONNECTIONS,
+            local_discovery: false,
+            port_mapping: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Trackers {
+    /// Permit trackers and peers on loopback, private and link-local
+    /// addresses. Leave disabled unless the local network is needed.
+    pub allow_private_addresses: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Dht {
+    /// Find peers through the distributed hash table. Needed for magnet
+    /// links without trackers. Private torrents never use it.
+    pub enabled: bool,
+    /// Nodes used to join the network, as `host:port`.
+    pub bootstrap: Vec<String>,
+}
+
+impl Default for Dht {
+    fn default() -> Self {
+        Dht { enabled: true, bootstrap: athelion_core::dht::Config::default().bootstrap }
+    }
+}
+
+/// The settings of the network side that can also be changed through the
+/// API. Stored in the database once they are, and from then on they go
+/// before what the file says, until they are reset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Network {
+    pub encryption: Encryption,
+    pub utp: bool,
+    pub utp_first: bool,
+    pub max_connections: usize,
+    pub local_discovery: bool,
+    pub port_mapping: bool,
+    pub dht: bool,
+    /// The port peers connect to, on the address the file names. Absent
+    /// in what an earlier version stored: the file's port then.
+    #[serde(default)]
+    pub port: Option<u16>,
+}
+
+/// The lowest port that can be asked for through the API: the service has
+/// no privilege to listen below it.
+pub const MIN_PORT: u16 = 1024;
+
+/// The most connections that can be asked for through the API.
+pub const MAX_CONNECTIONS: usize = 10_000;
+
+impl Network {
+    /// Why these settings cannot be used, if they cannot.
+    pub fn refusal(&self) -> Option<&'static str> {
+        match self.max_connections {
+            10..=MAX_CONNECTIONS => None,
+            _ => Some("max_connections must be between 10 and 10000"),
+        }
+    }
+}
+
+impl Config {
+    /// The network settings as they stand in this configuration.
+    pub fn network(&self) -> Network {
+        Network {
+            encryption: self.peers.encryption,
+            utp: self.peers.utp,
+            utp_first: self.peers.utp_first,
+            max_connections: self.peers.max_connections,
+            local_discovery: self.peers.local_discovery,
+            port_mapping: self.peers.port_mapping,
+            dht: self.dht.enabled,
+            port: Some(self.peers.listen.port()),
+        }
+    }
+
+    /// Puts network settings in the place of this configuration's.
+    pub fn set_network(&mut self, network: Network) {
+        self.peers.encryption = network.encryption;
+        self.peers.utp = network.utp;
+        self.peers.utp_first = network.utp_first;
+        self.peers.max_connections = network.max_connections;
+        self.peers.local_discovery = network.local_discovery;
+        self.peers.port_mapping = network.port_mapping;
+        self.dht.enabled = network.dht;
+        if let Some(port) = network.port {
+            self.peers.listen.set_port(port);
+        }
+    }
+
+    pub fn load(path: &Path) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        Ok(toml::from_str(&text).map_err(|e| format!("invalid configuration in {}: {e}", path.display()))?)
+    }
+
+    /// A configuration from its text.
+    pub fn load_str(text: &str) -> Result<Self, toml::de::Error> {
+        toml::from_str(text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn applies_secure_defaults() {
+        let config: Config = toml::from_str("state_dir = '/var/lib/athelion'\ndownload_dir = '/srv/torrents'").unwrap();
+        assert!(config.api.listen.ip().is_loopback());
+        assert!(!config.trackers.allow_private_addresses);
+        assert_eq!(config.peers.listen.port(), 6881);
+        assert_eq!(config.peers.also_listen, None);
+        let two: Config = toml::from_str("state_dir = '/a'\ndownload_dir = '/b'\n[peers]\nlisten = '192.0.2.10:6881'\nalso_listen = '2001:db8::10'").unwrap();
+        assert_eq!(two.peers.also_listen, Some("2001:db8::10".parse().unwrap()));
+        assert!(config.dht.enabled && !config.dht.bootstrap.is_empty());
+
+        let text = "state_dir = '/a'\ndownload_dir = '/b'\n[dht]\nenabled = false";
+        assert!(!toml::from_str::<Config>(text).unwrap().dht.enabled);
+    }
+
+    #[test]
+    fn rejects_unknown_keys() {
+        let text = "state_dir = '/a'\ndownload_dir = '/b'\n[api]\nlistn = '0.0.0.0:80'";
+        assert!(toml::from_str::<Config>(text).is_err());
+    }
+}

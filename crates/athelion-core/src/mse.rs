@@ -1,0 +1,603 @@
+//! Message Stream Encryption, the obfuscation layer most BitTorrent clients
+//! speak: a Diffie-Hellman exchange followed by RC4.
+//!
+//! It hides the protocol from casual inspection and nothing more. The key
+//! exchange is unauthenticated, so an active attacker can sit in the
+//! middle, and neither RC4 nor a 768-bit group meets current standards.
+
+use std::io;
+use std::net::SocketAddr;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use num_bigint::BigUint;
+use sha1::{Digest, Sha1};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf, ReadHalf, WriteHalf};
+use tokio::net::TcpStream;
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::time::timeout;
+
+use crate::utp::{self, Utp};
+use crate::wire::HANDSHAKE_LEN;
+
+/// How peer connections are protected against inspection.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Encryption {
+    /// Encrypted connections are accepted, but outgoing ones are plain.
+    Allow,
+    /// Outgoing connections are tried encrypted first, then plain.
+    #[default]
+    Prefer,
+    /// Only encrypted connections, in both directions.
+    Require,
+}
+
+const PRIME: &[u8; KEY_LEN] = b"\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xFF\xC9\x0F\xDA\xA2\x21\x68\xC2\x34\xC4\xC6\x62\x8B\x80\xDC\x1C\xD1\
+\x29\x02\x4E\x08\x8A\x67\xCC\x74\x02\x0B\xBE\xA6\x3B\x13\x9B\x22\x51\x4A\x08\x79\x8E\x34\x04\xDD\
+\xEF\x95\x19\xB3\xCD\x3A\x43\x1B\x30\x2B\x0A\x6D\xF2\x5F\x14\x37\x4F\xE1\x35\x6D\x6D\x51\xC2\x45\
+\xE4\x85\xB5\x76\x62\x5E\x7E\xC6\xF4\x4C\x42\xE9\xA6\x3A\x36\x21\x00\x00\x00\x00\x00\x09\x05\x63";
+const KEY_LEN: usize = 96;
+const MAX_PAD: usize = 512;
+const PLAINTEXT: u32 = 1;
+const RC4: u32 = 2;
+/// The start of an unencrypted connection.
+const PLAIN_PREFIX: &[u8; 20] = b"\x13BitTorrent protocol";
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Largest piece of a write that is encrypted in one go.
+const MAX_CHUNK: usize = 32 * 1024;
+/// How long one transport is tried alone before the other is tried beside it.
+const UTP_DELAY: Duration = Duration::from_secs(2);
+
+/// What carries a peer connection.
+pub(crate) enum Transport {
+    Tcp(TcpStream),
+    Utp(utp::Stream),
+}
+
+impl From<TcpStream> for Transport {
+    fn from(stream: TcpStream) -> Self {
+        Transport::Tcp(stream)
+    }
+}
+
+impl AsyncRead for Transport {
+    fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Transport::Tcp(stream) => Pin::new(stream).poll_read(cx, buf),
+            Transport::Utp(stream) => Pin::new(stream).poll_read(cx, buf),
+        }
+    }
+}
+
+impl AsyncWrite for Transport {
+    fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+        match self.get_mut() {
+            Transport::Tcp(stream) => Pin::new(stream).poll_write(cx, buf),
+            Transport::Utp(stream) => Pin::new(stream).poll_write(cx, buf),
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Transport::Tcp(stream) => Pin::new(stream).poll_flush(cx),
+            Transport::Utp(stream) => Pin::new(stream).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Transport::Tcp(stream) => Pin::new(stream).poll_shutdown(cx),
+            Transport::Utp(stream) => Pin::new(stream).poll_shutdown(cx),
+        }
+    }
+}
+
+enum ReadSide {
+    Tcp(OwnedReadHalf),
+    Utp(ReadHalf<utp::Stream>),
+}
+
+impl AsyncRead for ReadSide {
+    fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            ReadSide::Tcp(half) => Pin::new(half).poll_read(cx, buf),
+            ReadSide::Utp(half) => Pin::new(half).poll_read(cx, buf),
+        }
+    }
+}
+
+enum WriteSide {
+    Tcp(OwnedWriteHalf),
+    Utp(WriteHalf<utp::Stream>),
+}
+
+impl AsyncWrite for WriteSide {
+    fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+        match self.get_mut() {
+            WriteSide::Tcp(half) => Pin::new(half).poll_write(cx, buf),
+            WriteSide::Utp(half) => Pin::new(half).poll_write(cx, buf),
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            WriteSide::Tcp(half) => Pin::new(half).poll_flush(cx),
+            WriteSide::Utp(half) => Pin::new(half).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            WriteSide::Tcp(half) => Pin::new(half).poll_shutdown(cx),
+            WriteSide::Utp(half) => Pin::new(half).poll_shutdown(cx),
+        }
+    }
+}
+
+/// A peer connection, encrypted or not.
+pub(crate) struct Link {
+    pub reader: Reader,
+    pub writer: Writer,
+    pub encrypted: bool,
+    /// Carried by uTP rather than TCP.
+    pub utp: bool,
+}
+
+impl Link {
+    fn new(stream: Transport, prefix: Vec<u8>, ciphers: Option<(Rc4, Rc4)>) -> Self {
+        let (reader, writer, utp) = match stream {
+            Transport::Tcp(stream) => {
+                let (reader, writer) = stream.into_split();
+                (ReadSide::Tcp(reader), WriteSide::Tcp(writer), false)
+            }
+            Transport::Utp(stream) => {
+                let (reader, writer) = tokio::io::split(stream);
+                (ReadSide::Utp(reader), WriteSide::Utp(writer), true)
+            }
+        };
+        let encrypted = ciphers.is_some();
+        let (decrypt, encrypt) = ciphers.unzip();
+        Link {
+            reader: Reader { inner: reader, prefix, taken: 0, cipher: decrypt },
+            writer: Writer { inner: writer, cipher: encrypt, scratch: Vec::new() },
+            encrypted,
+            utp,
+        }
+    }
+}
+
+/// Opens a connection over TCP, or over uTP if that is offered. One of
+/// the two is tried first, TCP unless the session says otherwise, and the
+/// other where the first fails or takes its time.
+async fn open(addr: SocketAddr, utp: Option<&Arc<Utp>>, only_utp: bool) -> io::Result<Transport> {
+    if only_utp {
+        let utp = utp.ok_or(io::ErrorKind::Unsupported)?;
+        return Ok(Transport::Utp(utp.connect(addr).await?));
+    }
+    let over_tcp = async {
+        let stream = timeout(CONNECT_TIMEOUT, TcpStream::connect(addr)).await.map_err(|_| io::ErrorKind::TimedOut)??;
+        Ok::<_, io::Error>(Transport::Tcp(stream))
+    };
+    let Some(utp) = utp else { return over_tcp.await };
+    let over_utp = async { Ok::<_, io::Error>(Transport::Utp(utp.connect(addr).await?)) };
+    match utp.first {
+        false => staggered(over_tcp, over_utp).await,
+        true => staggered(over_utp, over_tcp).await,
+    }
+}
+
+async fn staggered(first: impl Future<Output = io::Result<Transport>>, second: impl Future<Output = io::Result<Transport>>) -> io::Result<Transport> {
+    tokio::pin!(first);
+    match timeout(UTP_DELAY, &mut first).await {
+        Ok(Ok(stream)) => return Ok(stream),
+        Ok(Err(_)) => return second.await,
+        Err(_) => {}
+    }
+    tokio::pin!(second);
+    tokio::select! {
+        outcome = &mut first => match outcome {
+            Ok(stream) => Ok(stream),
+            Err(_) => second.await,
+        },
+        outcome = &mut second => match outcome {
+            Ok(stream) => Ok(stream),
+            Err(_) => first.await,
+        },
+    }
+}
+
+/// Connects to a peer according to `mode`, over uTP as well if given,
+/// or over uTP alone: a way through a router that a rendezvous opened
+/// is of no use to TCP.
+pub(crate) async fn connect(addr: SocketAddr, info_hash: &[u8; 20], mode: Encryption, utp: Option<&Arc<Utp>>, only_utp: bool) -> io::Result<Link> {
+    let open = || open(addr, utp, only_utp);
+    if mode == Encryption::Allow {
+        return Ok(Link::new(open().await?, Vec::new(), None));
+    }
+    let stream = open().await?;
+    let over_tcp = matches!(stream, Transport::Tcp(_));
+    match timeout(HANDSHAKE_TIMEOUT, initiate(stream, info_hash)).await {
+        Ok(Ok(link)) => Ok(link),
+        // A peer without encryption drops the connection; try again in the clear.
+        Ok(Err(_)) | Err(_) if mode == Encryption::Prefer => Ok(Link::new(open().await?, Vec::new(), None)),
+        // So does a peer that takes TCP connections only to close them
+        // and speaks uTP alone. In the clear the caller finds that out;
+        // where encryption is insisted on, it is found out here.
+        Ok(Err(_)) | Err(_) if over_tcp && utp.is_some() => {
+            let stream = self::open(addr, utp, true).await?;
+            timeout(HANDSHAKE_TIMEOUT, initiate(stream, info_hash)).await.map_err(|_| io::ErrorKind::TimedOut)?
+        }
+        Ok(Err(error)) => Err(error),
+        Err(_) => Err(io::ErrorKind::TimedOut.into()),
+    }
+}
+
+/// Takes over an accepted connection. Returns the link and, if it is
+/// encrypted, the info-hash it was set up for. `torrents` lists the
+/// info-hashes this session serves.
+pub(crate) async fn accept(stream: impl Into<Transport>, mode: Encryption, torrents: impl FnOnce() -> Vec<[u8; 20]>) -> io::Result<(Link, Option<[u8; 20]>)> {
+    let mut stream = stream.into();
+    // Long enough to tell the two kinds apart, and no longer than either.
+    let mut start = [0u8; HANDSHAKE_LEN];
+    stream.read_exact(&mut start).await?;
+    if start.starts_with(PLAIN_PREFIX) {
+        return match mode {
+            Encryption::Require => Err(refused("unencrypted connections are not accepted")),
+            _ => Ok((Link::new(stream, start.to_vec(), None), None)),
+        };
+    }
+    let mut theirs = [0u8; KEY_LEN];
+    theirs[..HANDSHAKE_LEN].copy_from_slice(&start);
+    stream.read_exact(&mut theirs[HANDSHAKE_LEN..]).await?;
+    let (link, info_hash) = respond(stream, &theirs, mode, torrents).await?;
+    Ok((link, Some(info_hash)))
+}
+
+fn refused(reason: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, reason)
+}
+
+struct KeyPair {
+    secret: BigUint,
+    public: [u8; KEY_LEN],
+}
+
+impl KeyPair {
+    fn generate() -> Self {
+        let secret = BigUint::from_bytes_be(&rand::random::<[u8; 20]>());
+        let public = to_bytes(&BigUint::from(2u8).modpow(&secret, &BigUint::from_bytes_be(PRIME)));
+        KeyPair { secret, public }
+    }
+
+    /// The shared secret, unless the peer's key is one of the values that
+    /// would make it predictable.
+    fn shared(&self, theirs: &[u8; KEY_LEN]) -> io::Result<[u8; KEY_LEN]> {
+        let prime = BigUint::from_bytes_be(PRIME);
+        let theirs = BigUint::from_bytes_be(theirs);
+        if theirs < BigUint::from(2u8) || theirs >= &prime - 1u8 {
+            return Err(refused("degenerate key"));
+        }
+        Ok(to_bytes(&theirs.modpow(&self.secret, &prime)))
+    }
+}
+
+fn to_bytes(number: &BigUint) -> [u8; KEY_LEN] {
+    let bytes = number.to_bytes_be();
+    let mut out = [0u8; KEY_LEN];
+    out[KEY_LEN - bytes.len()..].copy_from_slice(&bytes);
+    out
+}
+
+fn hash(parts: &[&[u8]]) -> [u8; 20] {
+    let mut sha = Sha1::new();
+    parts.iter().for_each(|part| sha.update(part));
+    sha.finalize().into()
+}
+
+fn padding() -> Vec<u8> {
+    (0..rand::random_range(0..=MAX_PAD)).map(|_| rand::random()).collect()
+}
+
+/// Reads until the last bytes read equal `pattern`, giving up after
+/// `limit` bytes. The bytes are read singly so that nothing after the
+/// pattern is consumed.
+async fn skip_to(stream: &mut Transport, pattern: &[u8], limit: usize) -> io::Result<()> {
+    let mut window = vec![0u8; pattern.len()];
+    stream.read_exact(&mut window).await?;
+    for _ in 0..=limit - pattern.len() {
+        if window == pattern {
+            return Ok(());
+        }
+        window.rotate_left(1);
+        *window.last_mut().expect("patterns are not empty") = stream.read_u8().await?;
+    }
+    Err(refused("no synchronisation point"))
+}
+
+async fn read_decrypted(stream: &mut Transport, cipher: &mut Rc4, len: usize) -> io::Result<Vec<u8>> {
+    let mut bytes = vec![0u8; len];
+    stream.read_exact(&mut bytes).await?;
+    cipher.apply(&mut bytes);
+    Ok(bytes)
+}
+
+/// The initiating side of the handshake.
+async fn initiate(mut stream: Transport, info_hash: &[u8; 20]) -> io::Result<Link> {
+    let keys = KeyPair::generate();
+    stream.write_all(&[&keys.public[..], &padding()].concat()).await?;
+    let mut theirs = [0u8; KEY_LEN];
+    stream.read_exact(&mut theirs).await?;
+    let secret = keys.shared(&theirs)?;
+
+    let mut encrypt = Rc4::new(&hash(&[b"keyA", &secret, info_hash]));
+    let mut decrypt = Rc4::new(&hash(&[b"keyB", &secret, info_hash]));
+    let mut message = hash(&[b"req1", &secret]).to_vec();
+    let (torrent, proof) = (hash(&[b"req2", info_hash]), hash(&[b"req3", &secret]));
+    message.extend(torrent.iter().zip(proof).map(|(a, b)| a ^ b));
+    // The verification constant, the methods offered (RC4 only), no
+    // padding and no initial payload.
+    let mut offer = [0u8; 16];
+    offer[8..12].copy_from_slice(&RC4.to_be_bytes());
+    encrypt.apply(&mut offer);
+    message.extend(offer);
+    stream.write_all(&message).await?;
+
+    // The answer follows the peer's padding and starts with the encrypted
+    // verification constant.
+    let mut constant = [0u8; 8];
+    decrypt.apply(&mut constant);
+    skip_to(&mut stream, &constant, MAX_PAD + constant.len()).await?;
+    let answer = read_decrypted(&mut stream, &mut decrypt, 6).await?;
+    let selected = u32::from_be_bytes(answer[..4].try_into().expect("4 bytes"));
+    let pad = usize::from(u16::from_be_bytes([answer[4], answer[5]]));
+    if selected != RC4 || pad > MAX_PAD {
+        return Err(refused("the peer did not select RC4"));
+    }
+    read_decrypted(&mut stream, &mut decrypt, pad).await?;
+    Ok(Link::new(stream, Vec::new(), Some((decrypt, encrypt))))
+}
+
+/// The receiving side of the handshake, after the peer's key was read.
+async fn respond(mut stream: Transport, theirs: &[u8; KEY_LEN], mode: Encryption, torrents: impl FnOnce() -> Vec<[u8; 20]>) -> io::Result<(Link, [u8; 20])> {
+    let keys = KeyPair::generate();
+    let secret = keys.shared(theirs)?;
+    stream.write_all(&[&keys.public[..], &padding()].concat()).await?;
+
+    skip_to(&mut stream, &hash(&[b"req1", &secret]), MAX_PAD + 20).await?;
+    let mut torrent = [0u8; 20];
+    stream.read_exact(&mut torrent).await?;
+    let proof = hash(&[b"req3", &secret]);
+    torrent.iter_mut().zip(proof).for_each(|(a, b)| *a ^= b);
+    let info_hash = torrents().into_iter().find(|info_hash| hash(&[b"req2", info_hash]) == torrent).ok_or_else(|| refused("unknown torrent"))?;
+
+    let mut decrypt = Rc4::new(&hash(&[b"keyA", &secret, &info_hash]));
+    let mut encrypt = Rc4::new(&hash(&[b"keyB", &secret, &info_hash]));
+    let offer = read_decrypted(&mut stream, &mut decrypt, 14).await?;
+    let offered = u32::from_be_bytes(offer[8..12].try_into().expect("4 bytes"));
+    let pad = usize::from(u16::from_be_bytes([offer[12], offer[13]]));
+    if offer[..8] != [0; 8] || pad > MAX_PAD {
+        return Err(refused("bad verification constant"));
+    }
+    read_decrypted(&mut stream, &mut decrypt, pad).await?;
+    let length = read_decrypted(&mut stream, &mut decrypt, 2).await?;
+    // Payload sent along with the handshake; it is read again from the link.
+    let early = read_decrypted(&mut stream, &mut decrypt, usize::from(u16::from_be_bytes([length[0], length[1]]))).await?;
+
+    let selected = match (offered & RC4 != 0, offered & PLAINTEXT != 0, mode) {
+        (true, _, _) => RC4,
+        (false, true, Encryption::Allow | Encryption::Prefer) => PLAINTEXT,
+        _ => return Err(refused("no acceptable encryption method offered")),
+    };
+    let mut answer = [0u8; 14];
+    answer[8..12].copy_from_slice(&selected.to_be_bytes());
+    encrypt.apply(&mut answer);
+    stream.write_all(&answer).await?;
+    let ciphers = (selected == RC4).then_some((decrypt, encrypt));
+    Ok((Link::new(stream, early, ciphers), info_hash))
+}
+
+/// The RC4 stream cipher with the first 1024 bytes of output discarded.
+#[derive(Clone)]
+struct Rc4 {
+    state: [u8; 256],
+    i: u8,
+    j: u8,
+}
+
+impl Rc4 {
+    fn new(key: &[u8]) -> Self {
+        let mut cipher = Rc4::raw(key);
+        cipher.apply(&mut [0u8; 1024]);
+        cipher
+    }
+
+    fn raw(key: &[u8]) -> Self {
+        let mut state: [u8; 256] = std::array::from_fn(|index| index as u8);
+        let mut j = 0u8;
+        for i in 0..256 {
+            j = j.wrapping_add(state[i]).wrapping_add(key[i % key.len()]);
+            state.swap(i, usize::from(j));
+        }
+        Rc4 { state, i: 0, j: 0 }
+    }
+
+    fn apply(&mut self, data: &mut [u8]) {
+        for byte in data {
+            self.i = self.i.wrapping_add(1);
+            self.j = self.j.wrapping_add(self.state[usize::from(self.i)]);
+            self.state.swap(usize::from(self.i), usize::from(self.j));
+            let sum = self.state[usize::from(self.i)].wrapping_add(self.state[usize::from(self.j)]);
+            *byte ^= self.state[usize::from(sum)];
+        }
+    }
+}
+
+pub(crate) struct Reader {
+    inner: ReadSide,
+    /// Bytes read during the handshake that belong to the stream.
+    prefix: Vec<u8>,
+    taken: usize,
+    cipher: Option<Rc4>,
+}
+
+impl AsyncRead for Reader {
+    fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        if this.taken < this.prefix.len() {
+            let count = buf.remaining().min(this.prefix.len() - this.taken);
+            buf.put_slice(&this.prefix[this.taken..this.taken + count]);
+            this.taken += count;
+            return Poll::Ready(Ok(()));
+        }
+        let before = buf.filled().len();
+        let result = Pin::new(&mut this.inner).poll_read(cx, buf);
+        if let (Poll::Ready(Ok(())), Some(cipher)) = (&result, &mut this.cipher) {
+            cipher.apply(&mut buf.filled_mut()[before..]);
+        }
+        result
+    }
+}
+
+pub(crate) struct Writer {
+    inner: WriteSide,
+    cipher: Option<Rc4>,
+    scratch: Vec<u8>,
+}
+
+impl AsyncWrite for Writer {
+    fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+        let this = self.get_mut();
+        let Some(cipher) = &mut this.cipher else {
+            return Pin::new(&mut this.inner).poll_write(cx, buf);
+        };
+        // The cipher may only advance by what the socket accepts, so the
+        // encryption is tried on a copy first.
+        let mut advanced = cipher.clone();
+        this.scratch.clear();
+        this.scratch.extend_from_slice(&buf[..buf.len().min(MAX_CHUNK)]);
+        advanced.apply(&mut this.scratch);
+        let result = Pin::new(&mut this.inner).poll_write(cx, &this.scratch);
+        if let Poll::Ready(Ok(written)) = result {
+            match written == this.scratch.len() {
+                true => *cipher = advanced,
+                false => cipher.apply(&mut this.scratch[..written]),
+            }
+        }
+        result
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().inner).poll_shutdown(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    #[test]
+    fn rc4_matches_the_published_vectors() {
+        let mut data = *b"Plaintext";
+        Rc4::raw(b"Key").apply(&mut data);
+        assert_eq!(data, [0xBB, 0xF3, 0x16, 0xE8, 0xD9, 0x40, 0xAF, 0x0A, 0xD3]);
+        let mut data = *b"Attack at dawn";
+        Rc4::raw(b"Secret").apply(&mut data);
+        assert_eq!(data, [0x45, 0xA0, 0x1F, 0x64, 0x5F, 0xC3, 0x5B, 0x38, 0x35, 0x52, 0x54, 0x4B, 0x9B, 0xF5]);
+    }
+
+    #[test]
+    fn both_sides_derive_the_same_secret_and_refuse_weak_keys() {
+        let (a, b) = (KeyPair::generate(), KeyPair::generate());
+        assert_eq!(a.shared(&b.public).unwrap(), b.shared(&a.public).unwrap());
+        let mut one = [0u8; KEY_LEN];
+        one[KEY_LEN - 1] = 1;
+        let mut minus_one = *PRIME;
+        minus_one[KEY_LEN - 1] -= 1;
+        for weak in [[0u8; KEY_LEN], one, minus_one, *PRIME] {
+            assert!(a.shared(&weak).is_err());
+        }
+    }
+
+    /// Connects two ends. The connecting side sends `greeting` at once, as
+    /// the accepting side waits for the first bytes of the stream.
+    async fn pair(connect_mode: Encryption, accept_mode: Encryption, greeting: &[u8]) -> (io::Result<Link>, io::Result<(Link, Option<[u8; 20]>)>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accepting = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let outcome = accept(stream, accept_mode, || vec![[1; 20], [7; 20]]).await;
+            // In "prefer" mode the initiator may come back unencrypted.
+            match (outcome, listener.accept().await) {
+                (Err(_), Ok((stream, _))) => accept(stream, accept_mode, Vec::new).await,
+                (outcome, _) => outcome,
+            }
+        });
+        let mut connected = connect(addr, &[7; 20], connect_mode, None, false).await;
+        if let Ok(link) = &mut connected {
+            link.writer.write_all(greeting).await.unwrap();
+            // Only relevant when the second connection is not needed.
+            let _ = TcpStream::connect(addr).await;
+        }
+        (connected, accepting.await.unwrap())
+    }
+
+    #[tokio::test]
+    async fn encrypts_both_directions() {
+        let (connected, accepted) = pair(Encryption::Require, Encryption::Require, b"").await;
+        let (mut a, (mut b, info_hash)) = (connected.unwrap(), accepted.unwrap());
+        assert_eq!(info_hash, Some([7; 20]));
+        assert!(a.encrypted && b.encrypted);
+
+        // Larger than one chunk, to cover partial writes.
+        let outbound: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+        let sending = outbound.clone();
+        let writer = tokio::spawn(async move {
+            a.writer.write_all(&sending).await.unwrap();
+            let mut reply = [0u8; 5];
+            a.reader.read_exact(&mut reply).await.unwrap();
+            reply
+        });
+        let mut inbound = vec![0u8; outbound.len()];
+        b.reader.read_exact(&mut inbound).await.unwrap();
+        assert_eq!(inbound, outbound);
+        b.writer.write_all(b"reply").await.unwrap();
+        assert_eq!(&writer.await.unwrap(), b"reply");
+    }
+
+    #[tokio::test]
+    async fn plain_connections_follow_the_mode() {
+        let mut greeting = [9u8; HANDSHAKE_LEN + 4];
+        greeting[..PLAIN_PREFIX.len()].copy_from_slice(PLAIN_PREFIX);
+        let (connected, accepted) = pair(Encryption::Allow, Encryption::Prefer, &greeting).await;
+        let (a, (mut b, info_hash)) = (connected.unwrap(), accepted.unwrap());
+        assert!(!a.encrypted && !b.encrypted && info_hash.is_none());
+        // The bytes that identified the connection as plain are not lost.
+        let mut start = [0u8; HANDSHAKE_LEN + 4];
+        b.reader.read_exact(&mut start).await.unwrap();
+        assert_eq!(start, greeting);
+
+        let (_, accepted) = pair(Encryption::Allow, Encryption::Require, &greeting).await;
+        assert!(accepted.is_err(), "plain connections are refused when encryption is required");
+    }
+
+    #[tokio::test]
+    async fn refuses_unknown_torrents() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accepting = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            accept(stream, Encryption::Prefer, || vec![[1; 20]]).await.map(|_| ())
+        });
+        assert!(connect(addr, &[7; 20], Encryption::Require, None, false).await.is_err());
+        assert!(accepting.await.unwrap().is_err());
+    }
+}
