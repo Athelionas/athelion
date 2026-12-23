@@ -44,7 +44,7 @@ const PROGRAM_TIMEOUT: Duration = Duration::from_secs(300);
 pub const MAX_PEERS_NAMED: usize = 16;
 const MAX_MORE_PERIODS: usize = 7;
 
-pub type InfoHash = [u8; 20];
+pub use athelion_core::InfoHash;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -881,7 +881,11 @@ impl Entry {
         let started = match (&self.meta, &self.magnet) {
             // Web seeds set by hand take the place of the torrent's own.
             (Some(meta), _) => match &self.record.web_seeds {
-                Some(seeds) => session.add(Metainfo { web_seeds: seeds.clone(), ..(**meta).clone() }, options),
+                Some(seeds) => {
+                    let mut changed = (**meta).clone();
+                    changed.web_seeds = seeds.clone();
+                    session.add(changed, options)
+                }
                 None => session.add((**meta).clone(), options),
             },
             (None, Some(magnet)) => {

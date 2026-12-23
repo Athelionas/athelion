@@ -17,33 +17,43 @@ pub const RESERVED: [u8; 8] = [0, 0, 0, 0, 0, 0x10, 0, 0x04];
 pub const RESERVED_METADATA: [u8; 8] = [0, 0, 0, 0, 0, 0x10, 0, 0];
 const PROTOCOL: &[u8; 19] = b"BitTorrent protocol";
 
-/// Why a peer connection failed.
+/// Why reading or writing the peer protocol failed.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum Error {
     /// Reading from or writing to the connection failed.
+    #[error("I/O error: {0}")]
+    Io(#[from] io::Error),
+    /// The first bytes are not those of the BitTorrent protocol.
+    #[error("not a BitTorrent handshake")]
+    BadHandshake,
+    /// A message is announced with a body of this many bytes, more than the reader accepts.
+    #[error("message of {0} bytes exceeds the limit")]
+    TooLarge(usize),
+    /// The body of the message with this id does not have the form the id calls for.
+    #[error("malformed message with id {0}")]
+    Malformed(u8),
+}
+
+/// Why a connection to a peer ended, as the rest of the crate sees it.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum PeerError {
+    #[error("{0}")]
+    Wire(#[from] Error),
     #[error("I/O error: {0}")]
     Io(#[from] io::Error),
     /// The peer did not connect or answer in time.
     #[error("peer timed out")]
     Timeout,
-    /// The first bytes are not those of the BitTorrent protocol.
-    #[error("not a BitTorrent handshake")]
-    BadHandshake,
     /// The peer's handshake names a torrent other than the one expected.
     #[error("peer serves a different torrent")]
     InfoHashMismatch,
     /// The peer's id is our own: the connection leads back to this client.
     #[error("connected to ourselves")]
     SelfConnection,
-    /// A message is announced with a body of this many bytes, more than the reader accepts.
-    #[error("message of {0} bytes exceeds the limit")]
-    TooLarge(usize),
     /// The peer cannot or will not provide the metadata of the torrent (BEP 9), or the hashes that go with it.
     #[error("peer cannot provide the torrent's metadata")]
     NoMetadata,
-    /// The body of the message with this id does not have the form the id calls for.
-    #[error("malformed message with id {0}")]
-    Malformed(u8),
 }
 
 /// The handshake that opens a peer connection in both directions.

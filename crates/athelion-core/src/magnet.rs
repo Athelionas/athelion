@@ -1,6 +1,7 @@
 //! Magnet links (BEP 9): `magnet:?xt=urn:btih:<info-hash>&dn=…&tr=…`, and
 //! those of BitTorrent v2 (BEP 52), `xt=urn:btmh:1220<SHA-256>`.
 
+use crate::{InfoHash, InfoHashes};
 use std::net::SocketAddr;
 
 /// Trackers taken from one link. Links are untrusted and each tracker costs
@@ -18,10 +19,12 @@ const MAX_SOURCES: usize = 4;
 pub struct Magnet {
     /// The info-hash the torrent is known by to trackers, the DHT and peers: the SHA-1 info-hash (`urn:btih:`) if
     /// the link has one.
-    pub info_hash: [u8; 20],
-    /// The whole SHA-256 info-hash, if the link names a BitTorrent v2
-    /// torrent and nothing else. `info_hash` is then its first 20 bytes.
-    pub v2: Option<[u8; 32]>,
+    /// A link to BitTorrent v2 alone has the first 20 bytes of its SHA-256 here.
+    pub info_hash: InfoHash,
+    /// Every hash the link names (`urn:btih:`, `urn:btmh:`). With both,
+    /// the torrent is joined as the older kind, which more peers speak,
+    /// and its metadata must have both hashes.
+    pub hashes: InfoHashes,
     /// The display name, a hint only; the real name comes with the metadata.
     pub name: Option<String>,
     /// Tracker URLs given in the link (`tr`), without repetitions and capped in number. They are not checked here.
@@ -125,12 +128,13 @@ impl Magnet {
         }
         // A link with both names a torrent with both kinds of hashes; it
         // is joined as the older kind, which more peers speak.
-        let (info_hash, v2) = match (info_hash, newer) {
-            (Some(older), _) => (older, None),
-            (None, Some(whole)) => (whole[..20].try_into().expect("20 bytes"), Some(whole)),
+        let hashes = match (info_hash, newer) {
+            (Some(older), Some(whole)) => InfoHashes::hybrid(older, whole),
+            (Some(older), None) => InfoHashes::v1(older),
+            (None, Some(whole)) => InfoHashes::v2(whole),
             (None, None) => return Err(Error::NoInfoHash),
         };
-        Ok(Magnet { info_hash, v2, name, trackers, peers, web_seeds, sources, select_only })
+        Ok(Magnet { info_hash: hashes.primary(), hashes, name, trackers, peers, web_seeds, sources, select_only })
     }
 }
 
@@ -246,8 +250,9 @@ mod tests {
         let whole = format!("{HEX}{}", &HEX[..24]);
         let newer = Magnet::parse(&format!("magnet:?xt=urn:btmh:1220{whole}")).unwrap();
         assert_eq!(newer.info_hash, Magnet::parse(&format!("magnet:?xt=urn:btih:{HEX}")).unwrap().info_hash);
-        assert_eq!(newer.v2.map(|hash| hash[20..].to_vec()), Some(newer.info_hash[..12].to_vec()));
+        assert_eq!(newer.hashes.sha256().map(|hash| hash[20..].to_vec()), Some(newer.info_hash[..12].to_vec()));
+        assert_eq!(newer.hashes.sha1(), None);
         let both = Magnet::parse(&format!("magnet:?xt=urn:btmh:1220{whole}&xt=urn:btih:{}", "ab".repeat(20))).unwrap();
-        assert_eq!((both.info_hash, both.v2), ([0xab; 20], None));
+        assert_eq!((both.info_hash, both.hashes.sha1(), both.hashes.is_hybrid()), ([0xab; 20], Some([0xab; 20]), true));
     }
 }

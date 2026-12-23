@@ -331,11 +331,10 @@ fn info(path: &str, as_v2: bool) -> Result<(), Box<dyn Error>> {
     let hash: String = meta.info_hash.iter().map(|b| format!("{b:02x}")).collect();
     println!("name:         {}", meta.name);
     println!("info hash:    {hash}");
-    if let Some(whole) = meta.info_hash_v2 {
-        println!("BitTorrent v2, whole hash {}", whole.iter().map(|b| format!("{b:02x}")).collect::<String>());
-    }
-    if let Some(whole) = meta.twin.as_ref().and_then(|twin| twin.info_hash_v2) {
-        println!("also v2:      {} (both swarms are joined)", whole.iter().map(|b| format!("{b:02x}")).collect::<String>());
+    match (meta.hashes.sha256(), meta.hashes.is_hybrid()) {
+        (Some(whole), false) => println!("BitTorrent v2, whole hash {}", whole.iter().map(|b| format!("{b:02x}")).collect::<String>()),
+        (Some(whole), true) => println!("also v2:      {} (both swarms are joined)", whole.iter().map(|b| format!("{b:02x}")).collect::<String>()),
+        (None, _) => {}
     }
     println!("total size:   {} bytes", meta.total_length);
     println!("pieces:       {} x {} bytes", meta.pieces.len(), meta.piece_length);

@@ -14,6 +14,7 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use tracing::{debug, warn};
 
+use crate::InfoHash;
 use crate::dht::{self, Dht};
 use crate::limiter::RateLimiter;
 use crate::lsd::Lsd;
@@ -750,16 +751,19 @@ impl Session {
 
     /// Adds a torrent and starts it. Must be called within a Tokio runtime.
     pub fn add(&self, meta: Metainfo, options: Options) -> Result<Torrent, Error> {
-        self.start(meta.info_hash, Source::Metainfo(Box::new(meta)), options)
+        let also = meta.hashes.swarms().find(|hash| *hash != meta.info_hash);
+        self.start(meta.info_hash, also, Source::Metainfo(Box::new(meta)), options)
     }
 
     /// Adds a torrent by magnet link. Its metadata is fetched from peers
     /// first; see [`Torrent::torrent_file`].
     pub fn add_magnet(&self, magnet: Magnet, options: Options) -> Result<Torrent, Error> {
-        self.start(magnet.info_hash, Source::Magnet(magnet), options)
+        self.start(magnet.info_hash, None, Source::Magnet(magnet), options)
     }
 
-    fn start(&self, info_hash: [u8; 20], source: Source, options: Options) -> Result<Torrent, Error> {
+    /// `also` is the torrent's second swarm, taken at once unless another
+    /// torrent has it; that of a magnet link is known with its metadata.
+    fn start(&self, info_hash: InfoHash, also: Option<InfoHash>, source: Source, options: Options) -> Result<Torrent, Error> {
         let (events, inbox) = mpsc::channel(1024);
         {
             let mut torrents = self.inner.torrents.lock().expect("registry lock");
@@ -767,6 +771,9 @@ impl Session {
                 return Err(Error::Duplicate);
             }
             torrents.insert(info_hash, events.clone());
+            if let Some(also) = also {
+                torrents.entry(also).or_insert_with(|| events.clone());
+            }
         }
         Ok(Torrent::spawn(info_hash, source, options, self.inner.clone(), events, inbox))
     }

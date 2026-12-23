@@ -32,7 +32,7 @@ use crate::resume::{self, Stamp};
 use crate::session::{Inner as SessionInner, Network};
 use crate::storage::{Presence, Storage};
 use crate::tracker::{self, AnnounceRequest};
-use crate::wire::{self, BLOCK_SIZE, Block, HANDSHAKE_LEN, Handshake, Message, RESERVED};
+use crate::wire::{self, BLOCK_SIZE, Block, HANDSHAKE_LEN, Handshake, Message, PeerError, RESERVED};
 
 const MAX_PEERS: usize = 50;
 /// Connections a torrent gives up per tick for torrents that wait for one.
@@ -3071,7 +3071,7 @@ async fn peer_task(addr: SocketAddr, origin: Origin, slot: OwnedSemaphorePermit,
     let _ = events.send(Event::Disconnected { addr }).await;
 }
 
-async fn peer_session(addr: SocketAddr, origin: Origin, shared: &Arc<Shared>, events: &mpsc::Sender<Event>) -> Result<(), wire::Error> {
+async fn peer_session(addr: SocketAddr, origin: Origin, shared: &Arc<Shared>, events: &mpsc::Sender<Event>) -> Result<(), PeerError> {
     let other = match &origin {
         Origin::Outgoing { other, .. } | Origin::Incoming(.., other) => *other,
         Origin::Adopted(_) => false,
@@ -3100,8 +3100,8 @@ async fn peer_session(addr: SocketAddr, origin: Origin, shared: &Arc<Shared>, ev
                 let mut bytes = [0u8; HANDSHAKE_LEN];
                 let greeted = async {
                     stream.writer.write_all(&ours.to_bytes()).await?;
-                    timeout(CONNECT_TIMEOUT, stream.reader.read_exact(&mut bytes)).await.map_err(|_| wire::Error::Timeout)??;
-                    Ok::<_, wire::Error>(())
+                    timeout(CONNECT_TIMEOUT, stream.reader.read_exact(&mut bytes)).await.map_err(|_| PeerError::Timeout)??;
+                    Ok::<_, PeerError>(())
                 };
                 match greeted.await {
                     Ok(()) => break (stream, bytes),
@@ -3113,10 +3113,10 @@ async fn peer_session(addr: SocketAddr, origin: Origin, shared: &Arc<Shared>, ev
             };
             let theirs = Handshake::from_bytes(&bytes)?;
             if theirs.info_hash != info_hash {
-                return Err(wire::Error::InfoHashMismatch);
+                return Err(PeerError::InfoHashMismatch);
             }
             if theirs.peer_id == ours.peer_id {
-                return Err(wire::Error::SelfConnection);
+                return Err(PeerError::SelfConnection);
             }
             (stream, theirs.peer_id, theirs.supports_extensions(), theirs.supports_fast())
         }
@@ -3170,7 +3170,7 @@ async fn peer_session(addr: SocketAddr, origin: Origin, shared: &Arc<Shared>, ev
     };
     let read_loop = async {
         loop {
-            let message = timeout(READ_TIMEOUT, wire::read_message(&mut reader, shared.max_message)).await.map_err(|_| wire::Error::Timeout)??;
+            let message = timeout(READ_TIMEOUT, wire::read_message(&mut reader, shared.max_message)).await.map_err(|_| PeerError::Timeout)??;
             // Reading more slowly makes the peer send more slowly.
             if let Message::Piece { data, .. } = &message {
                 let amount = data.len() as u64;
@@ -3201,7 +3201,7 @@ async fn execute<W: AsyncWrite + Unpin>(
     withdrawn: &Withdrawn,
     fast: bool,
     own: &RateLimiter,
-) -> Result<(), wire::Error> {
+) -> Result<(), PeerError> {
     let message = match command {
         Command::Send(message) => message,
         Command::Serve(block, chokes) => {

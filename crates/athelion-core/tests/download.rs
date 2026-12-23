@@ -2336,7 +2336,7 @@ fn reads_both_ways_a_torrent_with_both_kinds_of_hashes() {
     // Read the older way, with the newer reading beside it.
     assert!(!meta.is_v2());
     assert_eq!(meta.info_hash, <[u8; 20]>::from(Sha1::digest(&meta.info)));
-    let twin = meta.twin.as_deref().expect("both readings tell of the same files");
+    let twin = meta.v2_reading().expect("both readings tell of the same files");
     assert!(twin.is_v2());
     assert_eq!(twin.info_hash[..], Sha256::digest(&meta.info)[..20]);
     assert_eq!(*twin, Metainfo::from_bytes_known_as(&bytes, &twin.info_hash).unwrap());
@@ -2353,7 +2353,7 @@ fn reads_both_ways_a_torrent_with_both_kinds_of_hashes() {
     // Readings that tell of different files do not go together: the
     // torrent is the older kind alone.
     let odd = Metainfo::from_bytes(&build_hybrid_torrent(&files, V2_PIECE, true)).unwrap();
-    assert!(!odd.is_v2() && odd.twin.is_none());
+    assert!(!odd.is_v2() && odd.v2_reading().is_none());
     assert_eq!(odd.files[0].length, 100_001);
 }
 
@@ -2409,7 +2409,7 @@ async fn joins_both_swarms_of_a_torrent_with_both_kinds_of_hashes() {
     let files = v2_files();
     let bytes = build_hybrid_torrent(&files, V2_PIECE, false);
     let meta = Metainfo::from_bytes(&bytes).unwrap();
-    let newer = *meta.twin.clone().unwrap();
+    let newer = meta.v2_reading().unwrap().clone();
     let written = |dir: &Path| {
         for (path, data) in &files {
             let path = dir.join("pack").join(path);
@@ -2489,7 +2489,7 @@ fn reads_bittorrent_v2_torrents() {
     // The info-hash is the start of a SHA-256 this time.
     let info = &bytes[b"d4:info".len()..bytes.windows(13).position(|w| w == b"12:piece laye").unwrap()];
     let whole: [u8; 32] = Sha256::digest(info).into();
-    assert_eq!((meta.info_hash_v2, &meta.info_hash[..]), (Some(whole), &whole[..20]));
+    assert_eq!((meta.hashes.sha256(), &meta.info_hash[..]), (Some(whole), &whole[..20]));
 
     // Every file starts a piece; the sizes are those of the files alone.
     let layout: Vec<(String, u64, u64)> = meta.files.iter().map(|f| (f.path.display().to_string(), f.offset, f.length)).collect();
@@ -2888,7 +2888,7 @@ async fn downloads_from_a_bittorrent_v2_magnet_link() {
     let mut seed = start(&seed_session, &meta, &seed_dir, Vec::new());
     complete(&mut seed).await;
 
-    let whole: String = meta.info_hash_v2.unwrap().iter().map(|b| format!("{b:02x}")).collect();
+    let whole: String = meta.hashes.sha256().unwrap().iter().map(|b| format!("{b:02x}")).collect();
     let link = format!("magnet:?xt=urn:btmh:1220{whole}&x.pe=127.0.0.1:{}", seed_session.port());
     let magnet = athelion_core::magnet::Magnet::parse(&link).unwrap();
     assert_eq!(magnet.info_hash, meta.info_hash);
@@ -2901,7 +2901,9 @@ async fn downloads_from_a_bittorrent_v2_magnet_link() {
     }
     // What was put together from the peer is a whole torrent file.
     let file = leech.torrent_file().expect("the torrent file after the metadata arrived");
-    assert_eq!(Metainfo::from_bytes(&file).unwrap(), Metainfo { trackers: Vec::new(), ..meta.clone() });
+    let mut bare = meta.clone();
+    bare.trackers = Vec::new();
+    assert_eq!(Metainfo::from_bytes(&file).unwrap(), bare);
 
     for dir in [seed_dir, leech_dir] {
         std::fs::remove_dir_all(dir).unwrap();
@@ -2975,7 +2977,7 @@ async fn takes_piece_hashes_from_another_peer_than_the_metadata() {
     };
     let (metadata_peer, hash_peer) = (peer(true).await, peer(false).await);
 
-    let whole: String = meta.info_hash_v2.unwrap().iter().map(|b| format!("{b:02x}")).collect();
+    let whole: String = meta.hashes.sha256().unwrap().iter().map(|b| format!("{b:02x}")).collect();
     let link = format!("magnet:?xt=urn:btmh:1220{whole}&x.pe={metadata_peer}&x.pe={hash_peer}");
     let session = local_session().await;
     let dir = temp_dir("v2-hashes-elsewhere");
@@ -2989,7 +2991,9 @@ async fn takes_piece_hashes_from_another_peer_than_the_metadata() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let put_together = Metainfo::from_bytes(&put_together.expect("the metadata and the hashes from two peers")).unwrap();
-    assert_eq!(put_together, Metainfo { trackers: Vec::new(), ..(*meta).clone() });
+    let mut bare = (*meta).clone();
+    bare.trackers = Vec::new();
+    assert_eq!(put_together, bare);
     // The peer that refused may be asked once more with the others.
     assert!((1..=2).contains(&refused.load(Ordering::SeqCst)));
     assert_eq!(handed_out.load(Ordering::SeqCst), 2, "a request for each file");

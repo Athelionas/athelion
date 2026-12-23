@@ -117,8 +117,8 @@ pub enum Error {
     #[error("tracker address is not public and the policy forbids it")]
     Blocked,
     /// The HTTP request failed or was answered with an error status.
-    #[error("HTTP error: {}", cause(.0))]
-    Http(#[from] reqwest::Error),
+    #[error("HTTP error: {0}")]
+    Http(HttpError),
     /// A socket operation failed.
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
@@ -135,6 +135,22 @@ pub enum Error {
     /// the text says how.
     #[error("{0}")]
     Served(&'static str),
+}
+
+/// How an HTTP request failed.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{message}")]
+#[non_exhaustive]
+pub struct HttpError {
+    /// The status the server answered with, if it answered.
+    pub status: Option<u16>,
+    /// What went wrong, in the words of the innermost cause.
+    pub message: String,
+}
+
+/// The error of the HTTP library as this crate reports it.
+fn http_error(error: reqwest::Error) -> Error {
+    Error::Http(HttpError { status: error.status().map(|status| status.as_u16()), message: cause(&error) })
 }
 
 /// What went wrong with a request, in the words of its innermost cause:
@@ -190,7 +206,7 @@ impl Client {
         if !allow_private {
             builder = builder.dns_resolver(Arc::new(PublicOnlyResolver));
         }
-        Ok(Client { http: builder.build()?, policy })
+        Ok(Client { http: builder.build().map_err(http_error)?, policy })
     }
 
     /// Announces to a single tracker URL, dispatching on its scheme.
@@ -263,7 +279,7 @@ fn parse_http_scrape(body: &[u8], info_hash: &[u8; 20]) -> Result<Scrape, Error>
     let entry = root
         .get("files")
         .and_then(Value::as_dict)
-        .and_then(|files| files.get_bytes(info_hash))
+        .and_then(|files| files.get(info_hash))
         .and_then(Value::as_dict)
         .ok_or(Error::Malformed("the torrent is not in the scrape"))?;
     let count = |key| entry.get(key).and_then(Value::as_int).and_then(|n| u32::try_from(n).ok()).unwrap_or(0);
@@ -290,9 +306,9 @@ impl Client {
             return Err(Error::Blocked);
         }
         let fetch = async {
-            let mut response = self.http.get(parsed).send().await?.error_for_status()?;
+            let mut response = self.http.get(parsed).send().await.map_err(http_error)?.error_for_status().map_err(http_error)?;
             let mut body = Vec::new();
-            while let Some(chunk) = response.chunk().await? {
+            while let Some(chunk) = response.chunk().await.map_err(http_error)? {
                 if body.len() + chunk.len() > MAX_TORRENT_FILE {
                     return Err(Error::Malformed("response too large"));
                 }
@@ -343,7 +359,8 @@ impl Client {
         let mut waited = Duration::ZERO;
         let request = self.http.get(parsed).header(reqwest::header::RANGE, range).timeout(Duration::from_secs(7 * 86400));
         let asked = Instant::now();
-        let mut response = tokio::time::timeout(silence, request.send()).await.map_err(|_| Error::Timeout)??.error_for_status()?;
+        let mut response =
+            tokio::time::timeout(silence, request.send()).await.map_err(|_| Error::Timeout)?.map_err(http_error)?.error_for_status().map_err(http_error)?;
         waited += asked.elapsed();
         // A server that ignores the range sends the whole file from its
         // start, which is only right if that is what was asked for.
@@ -354,7 +371,7 @@ impl Client {
         let mut body = Vec::with_capacity(length);
         loop {
             let asked = Instant::now();
-            let Some(chunk) = tokio::time::timeout(silence, response.chunk()).await.map_err(|_| Error::Timeout)?? else { break };
+            let Some(chunk) = tokio::time::timeout(silence, response.chunk()).await.map_err(|_| Error::Timeout)?.map_err(http_error)? else { break };
             waited += asked.elapsed();
             if waited > whole {
                 return Err(Error::Timeout);
@@ -448,9 +465,9 @@ async fn announce_http(http: &reqwest::Client, url: &str, request: &AnnounceRequ
 
 /// Fetches a tracker's answer, up to the size limit.
 async fn fetch_http(http: &reqwest::Client, url: &str) -> Result<Vec<u8>, Error> {
-    let mut response = http.get(url).send().await?.error_for_status()?;
+    let mut response = http.get(url).send().await.map_err(http_error)?.error_for_status().map_err(http_error)?;
     let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await? {
+    while let Some(chunk) = response.chunk().await.map_err(http_error)? {
         if body.len() + chunk.len() > MAX_HTTP_RESPONSE {
             return Err(Error::Malformed("response too large"));
         }

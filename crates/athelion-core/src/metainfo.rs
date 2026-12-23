@@ -7,7 +7,6 @@
 //! component by component so that nothing can ever resolve outside the
 //! download directory; a torrent with an unsafe path is rejected outright.
 
-use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -15,6 +14,7 @@ use sha1::{Digest, Sha1};
 use sha2::Sha256;
 
 use crate::bencode::{self, Dict, Item, Value};
+use crate::{InfoHash, InfoHashes};
 
 /// Upper bound on the piece length. Real torrents stay far below this; the
 /// limit keeps a hostile torrent from forcing huge per-piece buffers.
@@ -88,9 +88,13 @@ pub struct Metainfo {
     /// What the torrent is known by to trackers, the DHT and peers: the
     /// SHA-1 of the raw bencoded `info` dictionary or, for BitTorrent
     /// v2, the first 20 bytes of its SHA-256.
-    pub info_hash: [u8; 20],
-    /// The whole SHA-256 of the `info` dictionary of a BitTorrent v2 torrent.
-    pub info_hash_v2: Option<[u8; 32]>,
+    ///
+    /// A torrent written both ways is known by two; this is the one of
+    /// the reading at hand, and [`Metainfo::hashes`] has both.
+    pub info_hash: InfoHash,
+    /// Every hash the torrent is known by in this reading: one, or both
+    /// for a torrent written both ways whose two swarms are joined.
+    pub hashes: InfoHashes,
     /// The torrent's name: the file name of a single-file torrent, the top directory of the others.
     pub name: String,
     /// The length of every piece but the last, in bytes.
@@ -121,7 +125,7 @@ pub struct Metainfo {
     /// of the same files in the same places. Its info-hash is the other
     /// one the torrent is known by, and its trees answer the peers that
     /// know it by that.
-    pub twin: Option<Box<Metainfo>>,
+    pub(crate) twin: Option<Box<Metainfo>>,
 }
 
 /// One file of a torrent.
@@ -171,41 +175,34 @@ const MAX_PLACE_LENGTH: usize = 1024;
 const MAX_PLACE_DEPTH: usize = 32;
 
 /// Why a `.torrent` file was rejected.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum Error {
     /// The file is not valid bencode.
-    Bencode(bencode::Error),
+    #[error("malformed bencode: {0}")]
+    Bencode(#[from] bencode::Error),
     /// The named field is missing or is of the wrong type.
+    #[error("missing or mistyped field `{0}`")]
     Missing(&'static str),
     /// The named field or property has a value that cannot be right.
+    #[error("invalid {0}")]
     Invalid(&'static str),
     /// A file path has the component given, which could lead outside the download directory.
+    #[error("unsafe path component {0:?}")]
     UnsafePath(String),
     /// The torrent is well-formed but of a kind this implementation does not handle.
+    #[error("unsupported: {0}")]
     Unsupported(&'static str),
 }
 
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Error::Bencode(e) => write!(f, "malformed bencode: {e}"),
-            Error::Missing(field) => write!(f, "missing or mistyped field `{field}`"),
-            Error::Invalid(what) => write!(f, "invalid {what}"),
-            Error::UnsafePath(component) => write!(f, "unsafe path component {component:?}"),
-            Error::Unsupported(what) => write!(f, "unsupported: {what}"),
-        }
-    }
-}
-
-impl std::error::Error for Error {}
-
-impl From<bencode::Error> for Error {
-    fn from(e: bencode::Error) -> Self {
-        Error::Bencode(e)
-    }
-}
-
 impl Metainfo {
+    /// For a torrent written both ways and read the older way: the same
+    /// torrent read as BitTorrent v2, if both readings tell of the same
+    /// files in the same places. That is the torrent's other swarm.
+    pub fn v2_reading(&self) -> Option<&Metainfo> {
+        self.twin.as_deref()
+    }
+
     /// Length in bytes of the piece at `index`. Only the last piece may
     /// be shorter than `piece_length`; in BitTorrent v2 every file starts
     /// a piece, so the last piece of each file may be.
@@ -410,7 +407,7 @@ impl Metainfo {
     /// Reads a torrent file as the kind that has the info-hash given,
     /// for one that carries both kinds of hashes; as
     /// [`Metainfo::from_bytes`] if neither has it.
-    pub fn from_bytes_known_as(data: &[u8], info_hash: &[u8; 20]) -> Result<Self, Error> {
+    pub fn from_bytes_known_as(data: &[u8], info_hash: &InfoHash) -> Result<Self, Error> {
         let read = Self::read(data, false)?;
         if read.info_hash != *info_hash
             && let Ok(newer) = Self::read(data, true)
@@ -473,12 +470,15 @@ impl Metainfo {
 
         let text = |key: &str| root.get(key).and_then(Value::as_bytes).map(|b| String::from_utf8_lossy(b).into_owned());
 
+        let hashes = match (info_hash_v2, twin.as_ref().and_then(|newer| newer.hashes.sha256())) {
+            (Some(whole), _) => InfoHashes::v2(whole),
+            (None, Some(whole)) => InfoHashes::hybrid(Sha1::digest(info.raw()).into(), whole),
+            (None, None) => InfoHashes::v1(Sha1::digest(info.raw()).into()),
+        };
+
         Ok(Metainfo {
-            info_hash: match info_hash_v2 {
-                Some(hash) => hash[..20].try_into().expect("20 bytes"),
-                None => Sha1::digest(info.raw()).into(),
-            },
-            info_hash_v2,
+            info_hash: hashes.primary(),
+            hashes,
             name,
             piece_length,
             pieces,
@@ -713,7 +713,7 @@ fn files_v2(root: &Dict<'_>, info: &Dict<'_>, name: &str, piece_length: u32) -> 
             roots.push(pieces_root);
             continue;
         }
-        let layer = layers.and_then(|layers| layers.get_bytes(&pieces_root)).and_then(Value::as_bytes).ok_or(Error::Missing("piece layers"))?;
+        let layer = layers.and_then(|layers| layers.get(pieces_root)).and_then(Value::as_bytes).ok_or(Error::Missing("piece layers"))?;
         if layer.len() as u64 != length.div_ceil(piece) * 32 {
             return Err(Error::Invalid("piece layer for the length of its file"));
         }

@@ -344,7 +344,7 @@ async fn makes_torrents_of_data_in_the_locations() {
     let meta = Metainfo::from_bytes(&fetched.bytes().await.unwrap()).unwrap();
     assert_eq!((meta.name.as_str(), meta.piece_length, meta.private, meta.comment.as_deref()), ("made", 32768, true, Some("mock data")));
     assert_eq!(auth::hex(&meta.info_hash), one["torrent"].as_str().unwrap());
-    assert!(meta.twin.is_some(), "both kinds of hashes");
+    assert!(meta.hashes.is_hybrid(), "both kinds of hashes");
     assert_eq!(meta.trackers, [["http://tracker.example.invalid/announce"]]);
     let named: Vec<&str> = meta.files.iter().filter(|file| !file.padding).map(|file| file.path.to_str().unwrap()).collect();
     assert_eq!(named, ["made/a.bin", "made/empty", "made/sub/b.bin"]);

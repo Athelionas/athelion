@@ -464,7 +464,7 @@ mod tests {
             name: "t".into(),
             piece_length: 16,
             pieces: crate::metainfo::Pieces::V1(Vec::new()),
-            info_hash_v2: None,
+            hashes: crate::InfoHashes::v1([0; 20]),
             twin: None,
             files,
             total_length: offset,

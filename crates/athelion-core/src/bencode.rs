@@ -7,7 +7,6 @@
 //! over the raw bytes anyway.
 
 use std::collections::BTreeMap;
-use std::fmt;
 
 /// Maximum nesting of lists and dictionaries; bounds recursion on hostile input.
 const MAX_DEPTH: usize = 64;
@@ -82,20 +81,16 @@ impl<'a> Dict<'a> {
         self.entries.is_empty()
     }
 
-    /// The value of the entry with this key, if there is one.
-    pub fn get(&self, key: &str) -> Option<&Value<'a>> {
-        self.entries.get(key.as_bytes())
+    /// The value of the entry with this key, if there is one. Keys are
+    /// bytes: most are text, some (an info-hash) are not.
+    pub fn get(&self, key: impl AsRef<[u8]>) -> Option<&Value<'a>> {
+        self.entries.get(key.as_ref())
     }
 
     /// The entries in the order of their keys, which is the order a
     /// well-formed dictionary is written in.
     pub fn iter(&self) -> impl Iterator<Item = (&'a [u8], &Value<'a>)> {
         self.entries.iter().map(|(key, value)| (*key, value))
-    }
-
-    /// As `get`, for a key that is not text, such as an info-hash.
-    pub fn get_bytes(&self, key: &[u8]) -> Option<&Value<'a>> {
-        self.entries.get(key)
     }
 
     /// The exact encoded bytes of this dictionary, as they appeared in the
@@ -106,49 +101,42 @@ impl<'a> Dict<'a> {
 }
 
 /// What was wrong with the input.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
 pub enum ErrorKind {
     /// The input ended inside a value.
+    #[error("unexpected end of input")]
     UnexpectedEof,
     /// A byte that cannot stand where it was found.
+    #[error("unexpected byte 0x{0:02x}")]
     UnexpectedByte(u8),
     /// An integer that is not canonical (leading zeros, `-0`, no digits) or does not fit in an `i64`.
+    #[error("invalid integer")]
     InvalidInteger,
     /// A string length that is not canonical or does not fit.
+    #[error("invalid string length")]
     InvalidLength,
     /// A dictionary has the same key twice.
+    #[error("duplicate dictionary key")]
     DuplicateKey,
     /// Lists and dictionaries are nested deeper than the decoder allows (64 levels).
+    #[error("nesting deeper than {MAX_DEPTH} levels")]
     TooDeep,
     /// Bytes follow the value; reported by [`decode`] only.
+    #[error("trailing data after value")]
     TrailingData,
 }
 
 /// A decoding error and where it was found.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("{kind} at offset {offset}")]
+#[non_exhaustive]
 pub struct Error {
     /// What was wrong.
     pub kind: ErrorKind,
     /// Byte offset in the input at which the problem was detected.
     pub offset: usize,
 }
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.kind {
-            ErrorKind::UnexpectedEof => write!(f, "unexpected end of input"),
-            ErrorKind::UnexpectedByte(b) => write!(f, "unexpected byte 0x{b:02x}"),
-            ErrorKind::InvalidInteger => write!(f, "invalid integer"),
-            ErrorKind::InvalidLength => write!(f, "invalid string length"),
-            ErrorKind::DuplicateKey => write!(f, "duplicate dictionary key"),
-            ErrorKind::TooDeep => write!(f, "nesting deeper than {MAX_DEPTH} levels"),
-            ErrorKind::TrailingData => write!(f, "trailing data after value"),
-        }?;
-        write!(f, " at offset {}", self.offset)
-    }
-}
-
-impl std::error::Error for Error {}
 
 /// Decodes exactly one bencoded value spanning the whole input.
 pub fn decode(input: &[u8]) -> Result<Value<'_>, Error> {

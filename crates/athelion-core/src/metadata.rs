@@ -9,6 +9,7 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use crate::InfoHashes;
 use crate::mse::{self, Link};
 use sha1::{Digest, Sha1};
 use sha2::Sha256;
@@ -24,7 +25,7 @@ use crate::metainfo;
 use crate::session::Inner as SessionInner;
 use crate::torrent::{Event, Progress};
 use crate::tracker::{self, AnnounceRequest};
-use crate::wire::{self, HANDSHAKE_LEN, Handshake, Message, RESERVED};
+use crate::wire::{self, HANDSHAKE_LEN, Handshake, Message, PeerError, RESERVED};
 use tokio::sync::OwnedSemaphorePermit;
 
 /// Peers asked for the metadata at the same time.
@@ -96,7 +97,11 @@ pub(crate) async fn fetch(
     inbox: &mut mpsc::Receiver<Event>,
     progress: &watch::Sender<Progress>,
 ) -> (Fetched, Vec<SocketAddr>) {
-    let (info_hash, v2) = (magnet.info_hash, magnet.v2);
+    // A link to BitTorrent v2 alone is fetched as such; one with both
+    // hashes is fetched the older way and held to the newer hash too.
+    let info_hash = magnet.info_hash;
+    let v2 = magnet.hashes.sha256().filter(|_| !magnet.hashes.is_hybrid());
+    let hashes = magnet.hashes;
     let (found, mut discovered) = mpsc::channel::<Vec<SocketAddr>>(64);
     let mut discovery = JoinSet::new();
     for url in magnet.trackers.clone() {
@@ -191,7 +196,7 @@ pub(crate) async fn fetch(
             let Some(addr) = queue.pop_front() else { break };
             let (session, verified) = (session.clone(), verified.clone());
             active.spawn(async move {
-                let attempt = timeout(PEER_TIMEOUT, from_peer(addr, Origin::Outgoing, info_hash, v2, &session, &verified)).await;
+                let attempt = timeout(PEER_TIMEOUT, from_peer(addr, Origin::Outgoing, info_hash, hashes, v2, &session, &verified)).await;
                 (Some(addr), addr, report(addr, attempt), slot)
             });
         }
@@ -229,7 +234,7 @@ pub(crate) async fn fetch(
                 Event::Incoming { addr, link, peer_id, fast, extended: true, slot, .. } if active.len() < MAX_CONNECTIONS * 2 => {
                     let (session, verified) = (session.clone(), verified.clone());
                     active.spawn(async move {
-                        let attempt = timeout(PEER_TIMEOUT, from_peer(addr, Origin::Incoming(link, peer_id, fast), info_hash, v2, &session, &verified)).await;
+                        let attempt = timeout(PEER_TIMEOUT, from_peer(addr, Origin::Incoming(link, peer_id, fast), info_hash, hashes, v2, &session, &verified)).await;
                         (None, addr, report(addr, attempt), slot)
                     });
                 }
@@ -253,7 +258,7 @@ pub(crate) async fn fetch(
     }
 }
 
-fn report(addr: SocketAddr, attempt: Result<Result<Fetched, wire::Error>, tokio::time::error::Elapsed>) -> Option<Fetched> {
+fn report(addr: SocketAddr, attempt: Result<Result<Fetched, PeerError>, tokio::time::error::Elapsed>) -> Option<Fetched> {
     match attempt {
         Ok(Ok(info)) => Some(info),
         Ok(Err(error)) => {
@@ -313,10 +318,10 @@ async fn piece_layers(
     info: &[u8],
     kept: &Mutex<BTreeMap<[u8; 32], Vec<u8>>>,
     heard: &mut Vec<Message>,
-) -> Result<Vec<u8>, wire::Error> {
-    let (piece_length, needed) = metainfo::layers_needed(info).map_err(|_| wire::Error::NoMetadata)?;
+) -> Result<Vec<u8>, PeerError> {
+    let (piece_length, needed) = metainfo::layers_needed(info).map_err(|_| PeerError::NoMetadata)?;
     if needed.iter().map(|(_, count)| u64::from(*count)).sum::<u64>() > MAX_PIECE_HASHES {
-        return Err(wire::Error::NoMetadata);
+        return Err(PeerError::NoMetadata);
     }
     let base = (piece_length / 16384).trailing_zeros();
     let filler = metainfo::empty_branch(base);
@@ -339,17 +344,17 @@ async fn piece_layers(
             Message::HashRequest(request.clone()).encode(&mut frame);
             writer.write_all(&frame).await?;
             let answer = loop {
-                let message = timeout(MESSAGE_TIMEOUT, wire::read_message(reader, MAX_MESSAGE)).await.map_err(|_| wire::Error::Timeout)??;
+                let message = timeout(MESSAGE_TIMEOUT, wire::read_message(reader, MAX_MESSAGE)).await.map_err(|_| PeerError::Timeout)??;
                 match message {
                     Message::Hashes(answer) if answer[..48] == request[..] => break answer,
-                    Message::HashReject(rejected) if rejected == request => return Err(wire::Error::NoMetadata),
+                    Message::HashReject(rejected) if rejected == request => return Err(PeerError::NoMetadata),
                     other => heard.push(other),
                 }
             };
             let hashes: Vec<[u8; 32]> = answer[48..].chunks_exact(32).map(|c| c.try_into().expect("chunk is 32 bytes")).collect();
             let run = at_once as usize;
             if hashes.len() != run + beside || !metainfo::leads_to_root(&root, index / at_once, &hashes[..run], &hashes[run..], filler) {
-                return Err(wire::Error::NoMetadata);
+                return Err(PeerError::NoMetadata);
             }
             let wanted = (count - index).min(at_once) as usize;
             layer.extend(hashes[..wanted].iter().flatten());
@@ -371,10 +376,11 @@ async fn from_peer(
     addr: SocketAddr,
     origin: Origin,
     info_hash: [u8; 20],
+    hashes: InfoHashes,
     v2: Option<[u8; 32]>,
     session: &SessionInner,
     verified: &Verified,
-) -> Result<Fetched, wire::Error> {
+) -> Result<Fetched, PeerError> {
     // The handshake is that of a download, so that the connection can go
     // on to be one.
     let ours = Handshake { reserved: RESERVED, info_hash, peer_id: session.peer_id };
@@ -382,19 +388,19 @@ async fn from_peer(
     let (mut link, peer_id, fast) = match origin {
         Origin::Outgoing => {
             let connecting = timeout(CONNECT_TIMEOUT, mse::connect(addr, &info_hash, session.encryption(), session.utp.as_ref(), false));
-            let mut stream = Box::new(connecting.await.map_err(|_| wire::Error::Timeout)??);
+            let mut stream = Box::new(connecting.await.map_err(|_| PeerError::Timeout)??);
             stream.writer.write_all(&ours.to_bytes()).await?;
             let mut bytes = [0u8; HANDSHAKE_LEN];
-            timeout(CONNECT_TIMEOUT, stream.reader.read_exact(&mut bytes)).await.map_err(|_| wire::Error::Timeout)??;
+            timeout(CONNECT_TIMEOUT, stream.reader.read_exact(&mut bytes)).await.map_err(|_| PeerError::Timeout)??;
             let theirs = Handshake::from_bytes(&bytes)?;
             if theirs.info_hash != info_hash {
-                return Err(wire::Error::InfoHashMismatch);
+                return Err(PeerError::InfoHashMismatch);
             }
             if theirs.peer_id == ours.peer_id {
-                return Err(wire::Error::SelfConnection);
+                return Err(PeerError::SelfConnection);
             }
             if !theirs.supports_extensions() {
-                return Err(wire::Error::NoMetadata);
+                return Err(PeerError::NoMetadata);
             }
             (stream, theirs.peer_id, theirs.supports_fast())
         }
@@ -428,7 +434,7 @@ async fn from_peer(
     let mut received: Vec<bool> = Vec::new();
     let mut next_request = 0;
     loop {
-        let message = timeout(MESSAGE_TIMEOUT, wire::read_message(reader, MAX_MESSAGE)).await.map_err(|_| wire::Error::Timeout)??;
+        let message = timeout(MESSAGE_TIMEOUT, wire::read_message(reader, MAX_MESSAGE)).await.map_err(|_| PeerError::Timeout)??;
         let (id, payload) = match message {
             Message::Extended { id, payload } => (id, payload),
             Message::KeepAlive => continue,
@@ -444,11 +450,11 @@ async fn from_peer(
             0 if received.is_empty() => {
                 // The download reads the peer's handshake as well.
                 heard.push(Message::Extended { id: 0, payload: payload.clone() });
-                let theirs = ext::parse_handshake(&payload).ok_or(wire::Error::NoMetadata)?;
-                their_id = theirs.ut_metadata.ok_or(wire::Error::NoMetadata)?;
+                let theirs = ext::parse_handshake(&payload).ok_or(PeerError::NoMetadata)?;
+                their_id = theirs.ut_metadata.ok_or(PeerError::NoMetadata)?;
                 listens = theirs.listen_port;
                 let size = theirs.metadata_size.filter(|n| (1..=MAX_METADATA_SIZE).contains(n));
-                info = vec![0; size.ok_or(wire::Error::NoMetadata)?];
+                info = vec![0; size.ok_or(PeerError::NoMetadata)?];
                 received = vec![false; info.len().div_ceil(METADATA_PIECE)];
             }
             ext::UT_METADATA if !received.is_empty() => match ext::parse_metadata(&payload) {
@@ -456,17 +462,15 @@ async fn from_peer(
                     let start = piece.saturating_mul(METADATA_PIECE);
                     let expected = info.len().saturating_sub(start).min(METADATA_PIECE);
                     if piece >= received.len() || data.len() != expected {
-                        return Err(wire::Error::NoMetadata);
+                        return Err(PeerError::NoMetadata);
                     }
                     info[start..start + expected].copy_from_slice(data);
                     received[piece] = true;
                     if received.iter().all(|done| *done) {
-                        let genuine = match v2 {
-                            Some(whole) => <[u8; 32]>::from(Sha256::digest(&info)) == whole,
-                            None => <[u8; 20]>::from(Sha1::digest(&info)) == info_hash,
-                        };
+                        let genuine = hashes.sha1().is_none_or(|older| <[u8; 20]>::from(Sha1::digest(&info)) == older)
+                            && hashes.sha256().is_none_or(|whole| <[u8; 32]>::from(Sha256::digest(&info)) == whole);
                         if !genuine {
-                            return Err(wire::Error::NoMetadata);
+                            return Err(PeerError::NoMetadata);
                         }
                         let piece_layers = match v2 {
                             Some(_) => {
@@ -478,7 +482,7 @@ async fn from_peer(
                         return Ok(Fetched { info, piece_layers, listens, kept: keep(link, heard) });
                     }
                 }
-                Some(MetadataMessage::Reject(_)) => return Err(wire::Error::NoMetadata),
+                Some(MetadataMessage::Reject(_)) => return Err(PeerError::NoMetadata),
                 _ => continue,
             },
             // Of other extensions, such as peers it knows: for the download.
