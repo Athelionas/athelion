@@ -44,7 +44,11 @@ for line in sys.stdin:
         print(message["executable"])'
 )
 [[ ${#objects[@]} -gt 0 ]] || { echo "cargo built no tests" >&2; exit 1; }
-LLVM_PROFILE_FILE=$out/profiles/tests/%p-%m.profraw cargo test "${build[@]}" --quiet >/dev/null
+# (What the tests print is of no interest here, unless one fails.)
+if ! LLVM_PROFILE_FILE=$out/profiles/tests/%p-%m.profraw cargo test "${build[@]}" --quiet > "$out/tests.log" 2>&1; then
+    grep -E -A12 "^failures:|panicked at|^error" "$out/tests.log" | head -80 >&2
+    exit 1
+fi
 arguments=()
 for object in "${objects[@]}"; do arguments+=(-object "$object"); done
 
