@@ -170,12 +170,14 @@ export class Daemon {
   /** Waits until the torrent's entry in the list is as asked. */
   async until(id: string, good: (torrent: any) => boolean, seconds = 20): Promise<any> {
     const end = Date.now() + seconds * 1000;
+    let last: any;
     while (Date.now() < end) {
-      const torrent = (await this.json<any[]>('/torrents')).find((one) => one.id === id);
-      if (torrent && good(torrent)) return torrent;
+      last = (await this.json<any[]>('/torrents')).find((one) => one.id === id);
+      if (last && good(last)) return last;
       await wait(100);
     }
-    throw new Error(`torrent ${id} did not come to the state waited for`);
+    // What it is instead says most about what went wrong.
+    throw new Error(`torrent ${id} did not come to the state waited for: it is ${JSON.stringify(last)}`);
   }
 
   /** Removes every torrent, keeping the data. */

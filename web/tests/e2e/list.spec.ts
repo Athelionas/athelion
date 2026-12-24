@@ -1522,6 +1522,8 @@ test('the palette acts on several picked torrents at once', async ({ app, daemon
 
   await command(app, 'Pause');
   await daemon.until(made.active, (listed) => listed.state === 'paused');
+  // Resuming is for the picked torrents the page shows as stopped: it has to have seen the pause.
+  await expect(row(app, 'hello').locator('.state')).toHaveText('Paused');
   await command(app, 'Resume');
   await daemon.until(made.active, (listed) => listed.state === 'downloading');
   await daemon.until(made.paused, (listed) => listed.state === 'downloading');
