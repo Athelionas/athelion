@@ -135,7 +135,9 @@ port_mapping = false
 # which a hostile torrent could use to probe the local network.
 allow_private_addresses = false
 # A tracker whose announce failed is tried last in its tier. What else is
-# done about one that fails three times in a row:
+# done about one that fails three times in a row (this and the three keys
+# below can also be chosen in the web UI's settings, under Network; what
+# is chosen there goes before this file):
 #   "promote"  it is moved to the end of the next tier, is asked there now
 #              and then whether it works again, and goes back to its tier
 #              after three answers in a row

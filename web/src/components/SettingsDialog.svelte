@@ -153,6 +153,10 @@
       networkProblem = 'Peer port: a whole number from 1024 to 65535.';
       return;
     }
+    if (network.failing === 'promote' && network.probe_longest_minutes < network.probe_first_minutes) {
+      networkProblem = 'Failing trackers: the longest wait cannot be shorter than the first.';
+      return;
+    }
     networkProblem = '';
     const wanted = { ...network };
     let anew = false;
@@ -661,6 +665,28 @@
               <input type="number" min="1" max="65535" step="1" inputmode="numeric" required disabled={restarting} bind:value={network.port} />
             </span>
           </label>
+          <label>
+            <span>Trackers that keep failing</span>
+            <span class="field">
+              <select bind:value={network.failing} disabled={restarting}>
+                <option value="promote">Move a tier later and back</option>
+                <option value="demote">Move a tier later</option>
+                <option value="off">Leave in their tier</option>
+              </select>
+            </span>
+          </label>
+          <label>
+            <span>Asked again after, minutes</span>
+            <span class="field">
+              <input type="number" min="1" max="1440" step="1" inputmode="numeric" required disabled={restarting || network.failing !== 'promote'} bind:value={network.probe_first_minutes} />
+            </span>
+          </label>
+          <label>
+            <span>At the longest every, minutes</span>
+            <span class="field">
+              <input type="number" min="1" max="1440" step="1" inputmode="numeric" required disabled={restarting || network.failing !== 'promote'} bind:value={network.probe_longest_minutes} />
+            </span>
+          </label>
         </div>
         <div class="checks">
           <label class="inline">
@@ -679,9 +705,22 @@
             <input type="checkbox" disabled={restarting} bind:checked={network.webrtc} />
             <span>WebRTC peers <small>meets browsers and other WebTorrent clients through the WebSocket trackers of a torrent</small></span>
           </label>
+          <label class="inline">
+            <input type="checkbox" disabled={restarting || network.failing === 'off'} bind:checked={network.probe_private} />
+            <span>Second tracker for private torrents <small>a failing tracker is asked beside the one of its tier that answers; some private trackers forbid that</small></span>
+          </label>
         </div>
         {#if networkFile && network.port !== networkFile.port}
           <p class="hint">Another peer port has to be opened in the firewall, and passed on by the router, like the one before.</p>
+        {/if}
+        {#if network.failing !== 'off'}
+          <p class="hint">
+            A tracker that fails three times in a row moves to the end of the next tier.
+            {#if network.failing === 'promote'}
+              There it is asked again after the first wait, then after twice as long each time it fails, and goes back
+              to its tier after three answers in a row.
+            {/if}
+          </p>
         {/if}
         {#if network.encryption === 'handshake'}
           <p class="hint">Handshake only: which torrent a connection is for stays hidden, the data itself is sent in the clear where the peer agrees. This takes the least processor time.</p>

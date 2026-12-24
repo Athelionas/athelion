@@ -229,6 +229,13 @@ export interface Network {
   webrtc: boolean;
   /** The port peers connect to. */
   port: number;
+  /** Trackers that keep failing: left in their tier, moved a tier later, or moved and back once they work. */
+  failing: 'off' | 'demote' | 'promote';
+  /** Minutes until a moved tracker is first asked again, and the longest wait between two such questions. */
+  probe_first_minutes: number;
+  probe_longest_minutes: number;
+  /** Whether a second tracker of a tier is asked for private torrents as well. */
+  probe_private: boolean;
 }
 
 export interface NetworkSettings {

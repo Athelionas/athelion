@@ -85,7 +85,7 @@ dependencies = [
 
 [[package]]
 name = "athelion-cli"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "athelion-core",
  "reqwest",
@@ -96,7 +96,7 @@ dependencies = [
 
 [[package]]
 name = "athelion-core"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "bytes",
  "futures-util",
@@ -121,7 +121,7 @@ dependencies = [
 
 [[package]]
 name = "athelion-daemon"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "argon2",
  "athelion-core",

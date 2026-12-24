@@ -197,7 +197,7 @@ impl Trackers {
 }
 
 /// See `athelion_core::tracker::Moves`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Failing {
     Off,
@@ -242,7 +242,22 @@ pub struct Network {
     /// in what an earlier version stored: the file's port then.
     #[serde(default)]
     pub port: Option<u16>,
+    /// What is done about trackers that keep failing, as under
+    /// `[trackers]` in the file. Absent in what an earlier version
+    /// stored: the file's then.
+    #[serde(default)]
+    pub failing: Option<Failing>,
+    #[serde(default)]
+    pub probe_first_minutes: Option<u32>,
+    #[serde(default)]
+    pub probe_longest_minutes: Option<u32>,
+    #[serde(default)]
+    pub probe_private: Option<bool>,
 }
+
+/// The longest wait before a moved tracker is asked again that can be
+/// asked for through the API: a day.
+pub const MAX_PROBE_MINUTES: u32 = 24 * 60;
 
 /// The lowest port that can be asked for through the API: the service has
 /// no privilege to listen below it.
@@ -254,9 +269,29 @@ pub const MAX_CONNECTIONS: usize = 10_000;
 impl Network {
     /// Why these settings cannot be used, if they cannot.
     pub fn refusal(&self) -> Option<&'static str> {
+        let minutes = |minutes: Option<u32>| minutes.is_none_or(|minutes| (1..=MAX_PROBE_MINUTES).contains(&minutes));
         match self.max_connections {
+            10..=MAX_CONNECTIONS if !minutes(self.probe_first_minutes) || !minutes(self.probe_longest_minutes) => {
+                Some("probe_first_minutes and probe_longest_minutes must be between 1 and 1440")
+            }
+            10..=MAX_CONNECTIONS if self.probe_first_minutes.zip(self.probe_longest_minutes).is_some_and(|(first, longest)| longest < first) => {
+                Some("probe_longest_minutes must not be less than probe_first_minutes")
+            }
             10..=MAX_CONNECTIONS => None,
             _ => Some("max_connections must be between 10 and 10000"),
+        }
+    }
+
+    /// These settings with what they leave open taken from `other`: what
+    /// an earlier version stored or sent does not have all of them.
+    pub fn over(self, other: Network) -> Network {
+        Network {
+            port: self.port.or(other.port),
+            failing: self.failing.or(other.failing),
+            probe_first_minutes: self.probe_first_minutes.or(other.probe_first_minutes),
+            probe_longest_minutes: self.probe_longest_minutes.or(other.probe_longest_minutes),
+            probe_private: self.probe_private.or(other.probe_private),
+            ..self
         }
     }
 }
@@ -274,6 +309,10 @@ impl Config {
             dht: self.dht.enabled,
             webrtc: self.peers.webrtc,
             port: Some(self.peers.listen.port()),
+            failing: Some(self.trackers.failing),
+            probe_first_minutes: Some(self.trackers.probe_first_minutes),
+            probe_longest_minutes: Some(self.trackers.probe_longest_minutes),
+            probe_private: Some(self.trackers.probe_private),
         }
     }
 
@@ -290,6 +329,11 @@ impl Config {
         if let Some(port) = network.port {
             self.peers.listen.set_port(port);
         }
+        let trackers = &mut self.trackers;
+        trackers.failing = network.failing.unwrap_or(trackers.failing);
+        trackers.probe_first_minutes = network.probe_first_minutes.unwrap_or(trackers.probe_first_minutes);
+        trackers.probe_longest_minutes = network.probe_longest_minutes.unwrap_or(trackers.probe_longest_minutes);
+        trackers.probe_private = network.probe_private.unwrap_or(trackers.probe_private);
     }
 
     pub fn load(path: &Path) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
@@ -345,6 +389,39 @@ mod tests {
         let odd = parse("probe_first_minutes = 30\nprobe_longest_minutes = 10").unwrap();
         assert_eq!((odd.probe_first, odd.probe_longest), (Duration::from_secs(1800), Duration::from_secs(1800)));
         assert!(parse("failing = 'sometimes'").is_err());
+    }
+
+    /// Network settings stored before the trackers' were among them leave
+    /// those as the file has them.
+    #[test]
+    fn takes_from_the_file_what_stored_settings_leave_open() {
+        let text = "state_dir = '/a'\ndownload_dir = '/b'\n[trackers]\nfailing = 'demote'\nprobe_first_minutes = 7\nprobe_private = true";
+        let mut config: Config = toml::from_str(text).unwrap();
+        let file = config.network();
+        assert_eq!(
+            (file.failing, file.probe_first_minutes, file.probe_longest_minutes, file.probe_private),
+            (Some(Failing::Demote), Some(7), Some(60), Some(true))
+        );
+        let stored = r#"{"encryption":"require","utp":true,"utp_first":false,"max_connections":300,"local_discovery":false,"port_mapping":false,"dht":true,"webrtc":true,"port":6999}"#;
+        let stored: Network = serde_json::from_str(stored).unwrap();
+        assert_eq!((stored.failing, stored.probe_private), (None, None));
+        let shown = stored.over(file);
+        assert_eq!(
+            (shown.failing, shown.probe_first_minutes, shown.probe_private, shown.webrtc, shown.port),
+            (Some(Failing::Demote), Some(7), Some(true), true, Some(6999))
+        );
+        config.set_network(stored);
+        assert_eq!(config.network(), shown);
+        assert!(config.trackers.failing().probe_private);
+        // What is chosen goes before the file.
+        let chosen = Network { failing: Some(Failing::Off), probe_private: Some(false), probe_longest_minutes: Some(90), ..shown };
+        config.set_network(chosen);
+        assert_eq!(config.network(), chosen);
+        assert_eq!(chosen.refusal(), None);
+        assert!(Network { probe_first_minutes: Some(0), ..chosen }.refusal().is_some());
+        assert!(Network { probe_longest_minutes: Some(MAX_PROBE_MINUTES + 1), ..chosen }.refusal().is_some());
+        assert!(Network { probe_first_minutes: Some(91), ..chosen }.refusal().is_some());
+        assert_eq!(Network { probe_first_minutes: None, probe_longest_minutes: None, ..chosen }.refusal(), None);
     }
 
     #[test]

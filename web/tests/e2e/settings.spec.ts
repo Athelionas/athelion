@@ -1128,6 +1128,102 @@ test.describe('network', () => {
     // The daemon itself was never asked.
     expect(await network(daemon)).toMatchObject({ chosen: false });
   });
+
+  test('what is done about trackers that keep failing is chosen, kept over a new start, and refused where it cannot be', async ({ app, daemon }) => {
+    const dialog = await open(app);
+    const section = part(dialog, 'Network');
+    const puts = sent(app, 'PUT', '/settings/network');
+    const [failing, first, longest] = [field(section, 'Trackers that keep failing'), field(section, 'Asked again after, minutes'), field(section, 'At the longest every, minutes')];
+    const second = field(section, /^\s*Second tracker for private torrents/);
+    const told = section.locator('.hint').filter({ hasText: 'A tracker that fails three times in a row' });
+    // As the file has it: moved and back, asked after five minutes and then up to an hour, private torrents left out.
+    await expect(failing).toHaveValue('promote');
+    await expect(failing.locator('option')).toHaveText(['Move a tier later and back', 'Move a tier later', 'Leave in their tier']);
+    await expect(first).toHaveValue('5');
+    await expect(longest).toHaveValue('60');
+    await expect(second).not.toBeChecked();
+    await expect(section.locator('.checks')).toContainText('a failing tracker is asked beside the one of its tier that answers; some private trackers forbid that');
+    await expect(told).toContainText('goes back to its tier after three answers in a row');
+    // The choice and the first wait share a line, the longest wait is below
+    // the choice; the choice is read in full in its field.
+    const [choice, beside, below] = await Promise.all([failing, first, longest].map((input) => input.locator('xpath=ancestor::label').boundingBox()));
+    expect(Math.abs(choice!.y - beside!.y)).toBeLessThan(1);
+    expect(beside!.x).toBeGreaterThan(choice!.x + choice!.width);
+    expect(Math.abs(below!.x - choice!.x)).toBeLessThan(1);
+    expect(below!.y).toBeGreaterThan(choice!.y + choice!.height);
+    const fits = await failing.evaluate((select: HTMLSelectElement) => {
+      const probe = document.createElement('span');
+      const style = getComputedStyle(select);
+      probe.style.cssText = `position:absolute;visibility:hidden;white-space:nowrap;font:${style.font};letter-spacing:${style.letterSpacing}`;
+      probe.textContent = [...select.options].reduce((longest, option) => (option.text.length > longest.length ? option.text : longest), '');
+      document.body.append(probe);
+      const needed = probe.getBoundingClientRect().width + parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
+      probe.remove();
+      return [Math.ceil(needed), Math.floor(select.getBoundingClientRect().width)];
+    });
+    expect(fits[0], 'the longest choice fits its field').toBeLessThanOrEqual(fits[1]);
+    await look(app, 'network-failing', failing, 'center', ['wide', 'narrow']);
+
+    // Waits that are none are not sent, nor a longest one below the first.
+    for (const [input, wrongs, right] of [
+      [first, ['', '0', '1441', '2.5', '-5'], '10'],
+      [longest, ['', '0', '1441', '7.5'], '120'],
+    ] as const) {
+      for (const wrong of wrongs) {
+        await input.fill(wrong);
+        expect(await input.evaluate((element: HTMLInputElement) => element.validity.valid), wrong).toBe(false);
+        await save(section).click();
+      }
+      await input.fill(right);
+    }
+    await first.fill('121');
+    await save(section).click();
+    await expect(section.locator('.hint.problem')).toHaveText('Failing trackers: the longest wait cannot be shorter than the first.');
+    expect(puts).toHaveLength(0);
+    await first.fill('10');
+
+    // Only moved: the waits have nothing to say, and the hint says no more than that.
+    await failing.selectOption('demote');
+    await expect(first).toBeDisabled();
+    await expect(longest).toBeDisabled();
+    await expect(second).toBeEnabled();
+    await expect(told).toBeVisible();
+    await expect(told).not.toContainText('goes back');
+    // Left alone: nothing of it applies.
+    await failing.selectOption('off');
+    await expect(second).toBeDisabled();
+    await expect(told).toHaveCount(0);
+    await failing.selectOption('promote');
+    await expect(first).toBeEnabled();
+    await second.check();
+
+    // Taken with a new start, and there when the dialog is opened again.
+    await save(section).click();
+    await expect(section.locator('.hint.problem')).toHaveCount(0);
+    await expect(section.locator('h3 .chip.live')).toHaveText('starting anew…');
+    await expect(section.locator('h3 .chip.live')).toHaveCount(0, { timeout: 60_000 });
+    const chosen = { failing: 'promote', probe_first_minutes: 10, probe_longest_minutes: 120, probe_private: true };
+    expect(puts.at(-1)).toMatchObject(chosen);
+    expect(await network(daemon)).toMatchObject({ chosen: true, restarting: false, settings: chosen, file: { failing: 'promote', probe_first_minutes: 5, probe_longest_minutes: 60, probe_private: false } });
+    await close(app);
+    const again = part(await open(app), 'Network');
+    await expect(field(again, 'Asked again after, minutes')).toHaveValue('10');
+    await expect(field(again, 'At the longest every, minutes')).toHaveValue('120');
+    await expect(field(again, /^\s*Second tracker for private torrents/)).toBeChecked();
+    // A refusal of the daemon is said.
+    await app.route('**/api/v1/settings/network', (route) =>
+      route.request().method() === 'PUT' ? route.fulfill({ status: 400, json: { error: 'probe_longest_minutes must not be less than probe_first_minutes' } }) : route.fallback(),
+    );
+    await save(again).click();
+    await said(app, 'probe_longest_minutes must not be less than probe_first_minutes');
+    await app.unroute('**/api/v1/settings/network');
+    // Back to the file's.
+    await again.getByRole('button', { name: "Use the file's" }).click();
+    await expect(again.locator('h3 .chip.live')).toHaveCount(0, { timeout: 60_000 });
+    await expect(field(again, 'Asked again after, minutes')).toHaveValue('5');
+    await expect(field(again, /^\s*Second tracker for private torrents/)).not.toBeChecked();
+    expect(await network(daemon)).toMatchObject({ chosen: false, restarting: false });
+  });
 });
 
 test.describe('API tokens', () => {

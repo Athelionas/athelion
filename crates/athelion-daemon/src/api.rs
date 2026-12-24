@@ -1164,7 +1164,8 @@ async fn network(State(state): State<AppState>) -> Response {
     let db = state.db.clone();
     match spawn_blocking(move || db.network()).await.expect("database task panicked") {
         Ok(chosen) => {
-            let settings = chosen.unwrap_or(control.file);
+            // What an earlier version stored leaves open is the file's.
+            let settings = chosen.map_or(control.file, |chosen| chosen.over(control.file));
             Json(json!({ "settings": settings, "file": control.file, "chosen": chosen.is_some(), "restarting": settings != *control.running.lock().expect("network lock") })).into_response()
         }
         Err(error) => internal("could not read the network settings", error),
@@ -1180,9 +1181,9 @@ async fn set_network(State(state): State<AppState>, Json(wanted): Json<Network>)
     // Another port is tried before it is stored: the daemon starts anew
     // with it, and must be able to.
     let Some(control) = state.network.clone() else { return failure(StatusCode::NOT_FOUND, "not available") };
-    let mut wanted = wanted;
+    // What is not said stays as it runs.
     let running = *control.running.lock().expect("network lock");
-    wanted.port = wanted.port.or(running.port);
+    let wanted = wanted.over(running);
     if let (Some(port), true) = (wanted.port, wanted.port != running.port) {
         if port < crate::config::MIN_PORT {
             return failure(StatusCode::BAD_REQUEST, "port must be between 1024 and 65535");

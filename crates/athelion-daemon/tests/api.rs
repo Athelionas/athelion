@@ -959,6 +959,7 @@ async fn changes_network_settings_through_the_api() {
     let file = serde_json::json!({
         "encryption": "prefer", "utp": true, "utp_first": false, "max_connections": 500,
         "local_discovery": false, "port_mapping": false, "dht": true, "webrtc": false, "port": 6881,
+        "failing": "promote", "probe_first_minutes": 5, "probe_longest_minutes": 60, "probe_private": false,
     });
     let shown = daemon.json("/settings/network", cookie).await;
     assert_eq!(shown, serde_json::json!({ "settings": file, "file": file, "chosen": false, "restarting": false }));
@@ -978,13 +979,23 @@ async fn changes_network_settings_through_the_api() {
     wanted["port"] = taken.local_addr().unwrap().port().into();
     assert_eq!(put(wanted.clone()).await.status(), StatusCode::CONFLICT);
     wanted["port"] = 6881.into();
+    // So are waits for failing trackers that are none, or the wrong way round.
+    for (first, longest) in [(0, 60), (5, 1441), (30, 10)] {
+        (wanted["probe_first_minutes"], wanted["probe_longest_minutes"]) = (first.into(), longest.into());
+        assert_eq!(put(wanted.clone()).await.status(), StatusCode::BAD_REQUEST, "{first} {longest}");
+    }
+    (wanted["probe_first_minutes"], wanted["probe_longest_minutes"]) = (5.into(), 60.into());
+    wanted["failing"] = "sometimes".into();
+    assert!(put(wanted.clone()).await.status().is_client_error());
+    wanted["failing"] = "promote".into();
     assert_eq!(daemon.db.network().unwrap(), None);
 
     // What an earlier version sent, without a port and without what
     // came later, keeps the port and leaves the rest off.
     let mut older = file.clone();
-    older.as_object_mut().unwrap().remove("port");
-    older.as_object_mut().unwrap().remove("webrtc");
+    for later in ["port", "webrtc", "failing", "probe_first_minutes", "probe_longest_minutes", "probe_private"] {
+        older.as_object_mut().unwrap().remove(later);
+    }
     let same: serde_json::Value = serde_json::from_slice(&put(older).await.bytes().await.unwrap()).unwrap();
     assert_eq!(same, serde_json::json!({ "restarting": false }));
 
@@ -1024,6 +1035,7 @@ async fn changes_network_settings_through_the_api() {
     // A change of the rest is stored, and the daemon asked to start anew with it.
     wanted["encryption"] = "allow".into();
     wanted["dht"] = false.into();
+    (wanted["failing"], wanted["probe_first_minutes"], wanted["probe_private"]) = ("demote".into(), 10.into(), true.into());
     let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     wanted["port"] = free.into();
     let changed: serde_json::Value = serde_json::from_slice(&put(wanted.clone()).await.bytes().await.unwrap()).unwrap();

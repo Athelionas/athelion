@@ -6,6 +6,18 @@ Changes that are not released yet are collected under "Unreleased".
 
 ## Unreleased
 
+## 0.12.0
+
+### Added
+
+- What is done about trackers that keep failing can be chosen in the
+  web UI's settings, under Network, and through the API
+  (`/settings/network`: `failing`, `probe_first_minutes`,
+  `probe_longest_minutes`, `probe_private`). As with the other network
+  settings, what is chosen there goes before the configuration file and
+  the daemon starts anew with it; settings stored by an earlier version
+  leave these four as the file has them.
+
 ## 0.11.0
 
 ### Added
