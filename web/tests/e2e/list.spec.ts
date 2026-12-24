@@ -1544,7 +1544,9 @@ test('the palette acts on several picked torrents at once', async ({ app, daemon
   const other = await daemon.json(`/torrents/${made.failed}`);
   expect([other.label, other.tags, other.options.limit_down]).toEqual([null, [], 0]);
 
+  // One action at a time: the next is refused while one is carried out.
   await command(app, 'Remove a tag…', { value: 'mock one' });
+  await expect(toastOf(app, 'Removed the tag “mock one”')).toBeVisible();
   await command(app, 'Remove the label');
   await expect(toastOf(app, /^\s*Label removed\s*$/)).toBeVisible();
   await expect.poll(async () => (await torrents(daemon)).filter((listed) => listed.label || listed.tags.length > 0)).toEqual([]);

@@ -15,7 +15,7 @@ use athelion_core::resume;
 use athelion_core::session::RateGroup;
 use athelion_core::session::{Network, Session};
 use athelion_core::storage;
-use athelion_core::torrent::{Options, PeerInfo, Priority, Progress, State, Torrent, TrackerInfo, TrackerState, WebSeedState, wanted_pieces};
+use athelion_core::torrent::{Options, PeerInfo, Priority, Progress, State, Torrent, TrackerInfo, TrackerMove, TrackerState, WebSeedState, wanted_pieces};
 use athelion_core::tracker;
 use serde::{Deserialize, Serialize};
 use tokio::task::{JoinSet, spawn_blocking};
@@ -267,6 +267,9 @@ pub struct TrackerView {
     /// Unix timestamps in seconds.
     pub last_announce: Option<u64>,
     pub next_announce: Option<u64>,
+    /// Whether the tracker was moved here from an earlier tier because
+    /// it kept failing.
+    pub moved: bool,
 }
 
 const MAX_TIERS: usize = 16;
@@ -818,6 +821,26 @@ impl Entry {
         }
     }
 
+    /// Releases 0.10.0 and 0.10.1 moved trackers that kept failing a tier
+    /// later and kept the tiers so, without noting where the trackers
+    /// came from. Where the tiers kept are the torrent's own with some
+    /// trackers moved later, those are taken to have been moved, so that
+    /// they can go back. A torrent is told so when it starts; `settled`
+    /// says that the record is about to be stored, after which this is
+    /// not looked at again.
+    fn note_earlier_moves(&mut self, settled: bool) {
+        let known = self.record.tracker_moves_known;
+        self.record.tracker_moves_known |= settled;
+        if known || self.record.tracker_home.is_some() {
+            return;
+        }
+        if let (Some(kept), Some(meta)) = (&self.record.trackers, &self.meta)
+            && let Some(away) = moved_later(&meta.trackers, kept).filter(|away| !away.is_empty())
+        {
+            (self.record.tracker_home, self.record.demoted_trackers) = (Some(meta.trackers.clone()), away);
+        }
+    }
+
     fn name(&self) -> String {
         match (&self.meta, &self.magnet) {
             (Some(meta), _) => meta.name.clone(),
@@ -850,7 +873,10 @@ impl Entry {
         options.peers = self.magnet.as_ref().map(|magnet| magnet.peers.clone()).unwrap_or_default();
         options.resume = self.resume.clone();
         options.file_priorities = priorities(&self.record.unwanted, &self.record.high, &self.record.low);
+        self.note_earlier_moves(false);
         options.trackers = self.record.trackers.clone();
+        options.tracker_home = self.record.tracker_home.clone();
+        options.demoted_trackers = self.record.demoted_trackers.clone();
         // Web seeds set by hand take the place of the torrent's own.
         options.web_seeds = self.record.web_seeds.clone();
         (options.sequential, options.edges_first) = (self.record.sequential, self.record.edges_first);
@@ -1034,6 +1060,36 @@ pub struct Manager {
     creations: Mutex<crate::creation::Creations>,
     /// One torrent is hashed at a time.
     pub(crate) creating: Arc<tokio::sync::Semaphore>,
+}
+
+/// The trackers that `kept` has in a later tier than `own`, if `kept` is
+/// `own` with nothing changed but trackers moved to later tiers: every
+/// tier of `kept` then holds trackers of one tier of `own`, which come
+/// later from tier to tier, and after them, where a moved tracker is
+/// put, only such as `own` has earlier. `None` for any other
+/// arrangement, which somebody made by hand.
+fn moved_later(own: &[Vec<String>], kept: &[Vec<String>]) -> Option<Vec<String>> {
+    let at_home = |url: &String| own.iter().position(|tier| tier.contains(url));
+    let (mut named, mut theirs): (Vec<&String>, Vec<&String>) = (own.iter().flatten().collect(), kept.iter().flatten().collect());
+    named.sort();
+    theirs.sort();
+    if named != theirs || named.windows(2).any(|pair| pair[0] == pair[1]) {
+        return None;
+    }
+    let (mut away, mut last) = (Vec::new(), None);
+    for tier in kept {
+        let latest = tier.iter().filter_map(at_home).max()?;
+        if last.is_some_and(|last| latest <= last) {
+            return None;
+        }
+        last = Some(latest);
+        let stayed = tier.iter().take_while(|url| at_home(url) == Some(latest)).count();
+        if tier[stayed..].iter().any(|url| at_home(url) == Some(latest)) {
+            return None;
+        }
+        away.extend(tier[stayed..].iter().cloned());
+    }
+    Some(away)
 }
 
 impl Manager {
@@ -1353,6 +1409,9 @@ impl Manager {
             unwanted: Vec::new(),
             high: Vec::new(),
             trackers: None,
+            tracker_home: None,
+            demoted_trackers: Vec::new(),
+            tracker_moves_known: true,
             web_seeds: None,
             uploaded: 0,
             downloaded: 0,
@@ -2005,12 +2064,13 @@ impl Manager {
 
     /// The trackers of a torrent with the outcome of their last announces.
     pub async fn trackers(&self, id: &InfoHash) -> Result<Vec<TrackerView>, Error> {
-        let (listing, tiers, running, seen) = {
+        let (listing, tiers, running, seen, away) = {
             let torrents = self.torrents();
             let entry = torrents.get(id).ok_or(Error::NotFound)?;
             let seen = if entry.handle.is_none() { entry.trackers_seen.clone() } else { Vec::new() };
-            (entry.handle.as_ref().map(Torrent::trackers), entry.tiers(), entry.handle.is_some(), seen)
+            (entry.handle.as_ref().map(Torrent::trackers), entry.tiers(), entry.handle.is_some(), seen, entry.record.demoted_trackers.clone())
         };
+        let away = &away;
         let live: Vec<TrackerInfo> = match listing {
             Some(listing) => listing.await,
             None => Vec::new(),
@@ -2018,6 +2078,7 @@ impl Manager {
         let unix = |time: Option<SystemTime>| time.and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs());
         if !live.is_empty() {
             let view = |info: TrackerInfo| TrackerView {
+                moved: away.contains(&info.url),
                 url: info.url,
                 tier: info.tier,
                 state: match info.state {
@@ -2054,6 +2115,7 @@ impl Manager {
                     completed: last.and_then(|info| info.completed),
                     last_announce: last.and_then(|info| unix(info.last_announce)),
                     next_announce: None,
+                    moved: away.contains(&url),
                     url,
                 }
             })
@@ -2153,6 +2215,17 @@ impl Manager {
         let (record, searching) = {
             let mut torrents = self.torrents();
             let entry = torrents.get_mut(id).ok_or(Error::NotFound)?;
+            // Set by hand, the tiers are where the trackers belong, but
+            // for one that was moved for failing and is left alone here:
+            // the torrent works that out the same way. Moves it made
+            // just now are part of what is replaced.
+            entry.note_earlier_moves(true);
+            let before = entry.tiers();
+            let _ = entry.handle.as_ref().map(Torrent::take_tracker_moves);
+            let home = entry.record.tracker_home.as_ref().unwrap_or(&before);
+            let (home, away) = tracker::rearrange(&before, &cleaned, home, &entry.record.demoted_trackers);
+            entry.record.tracker_home = (!away.is_empty()).then_some(home);
+            entry.record.demoted_trackers = away;
             entry.record.trackers = Some(cleaned.clone());
             // A link still looking for its metadata looks again, with the
             // new trackers.
@@ -2513,19 +2586,42 @@ impl Manager {
         }
         // Trackers that a torrent moved a tier later, as they kept
         // failing, are kept there for the next start.
+        // One that works again goes back the same way.
         let moved: Vec<(InfoHash, TorrentRecord)> = {
             let mut torrents = self.torrents();
             let moved = torrents.iter_mut().filter_map(|(id, entry)| {
-                let demoted = entry.handle.as_ref()?.take_demoted_trackers();
+                let moves = entry.handle.as_ref().map(Torrent::take_tracker_moves).unwrap_or_default();
+                let before = (entry.record.trackers.clone(), entry.record.demoted_trackers.clone(), entry.record.tracker_moves_known);
+                entry.note_earlier_moves(true);
                 let mut tiers = entry.tiers();
-                let before = tiers.clone();
-                for url in &demoted {
-                    tracker::demote(&mut tiers, url);
+                for tracker in moves {
+                    let record = &mut entry.record;
+                    match tracker {
+                        TrackerMove::Demoted(url) => {
+                            let home = tiers.clone();
+                            if tracker::demote(&mut tiers, &url) {
+                                record.tracker_home.get_or_insert(home);
+                                if !record.demoted_trackers.contains(&url) {
+                                    record.demoted_trackers.push(url);
+                                }
+                            }
+                        }
+                        TrackerMove::Promoted(url) => {
+                            if let Some(home) = &record.tracker_home {
+                                tracker::promote(&mut tiers, home, &record.demoted_trackers, &url);
+                            }
+                            record.demoted_trackers.retain(|other| *other != url);
+                        }
+                        _ => {}
+                    }
+                    record.trackers = Some(tiers.clone());
+                    // All are back: the tiers are as they were.
+                    if record.demoted_trackers.is_empty() {
+                        record.tracker_home = None;
+                    }
                 }
-                (tiers != before).then(|| {
-                    entry.record.trackers = Some(tiers);
-                    (*id, entry.record.clone())
-                })
+                let after = (&entry.record.trackers, &entry.record.demoted_trackers, entry.record.tracker_moves_known);
+                (after != (&before.0, &before.1, before.2)).then(|| (*id, entry.record.clone()))
             });
             moved.collect()
         };
@@ -3218,6 +3314,25 @@ fn delete_files(dir: &Path, meta: &Metainfo) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn knows_tiers_whose_trackers_were_moved_later() {
+        let tiers = |text: &str| -> Vec<Vec<String>> { text.split('|').map(|tier| tier.split(',').map(str::to_owned).collect()).collect() };
+        let own = tiers("a,b|c|d");
+        let moved = |kept: &str| moved_later(&own, &tiers(kept));
+        assert_eq!(moved("a,b|c|d"), Some(Vec::new()));
+        assert_eq!(moved("b|c,a|d"), Some(vec!["a".to_owned()]));
+        assert_eq!(moved("b|c|d,a"), Some(vec!["a".to_owned()]));
+        assert_eq!(moved("c,a,b|d"), Some(vec!["a".to_owned(), "b".to_owned()]));
+        assert_eq!(moved("d,a,b,c"), Some(vec!["a".to_owned(), "b".to_owned(), "c".to_owned()]));
+        // Made by hand: a tracker earlier than it was, another order of
+        // the tiers, other trackers.
+        assert_eq!(moved("a,b,c|d"), None);
+        assert_eq!(moved("c|a,b|d"), None);
+        assert_eq!(moved("a,b|c"), None);
+        assert_eq!(moved("a,b|c|d,x"), None);
+        assert_eq!(moved("a|b|c|d"), None);
+    }
     use std::os::unix::fs::MetadataExt;
 
     /// The file at `path`, held by its directory.

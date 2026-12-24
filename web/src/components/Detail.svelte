@@ -968,7 +968,8 @@
             ></textarea>
             <p class="more">
               One address a line. A blank line starts the next tier; the trackers of a tier are tried in turn until one
-              answers. One that keeps failing is moved a tier later.
+              answers. One that keeps failing is moved a tier later, and back once it works again, unless the
+              configuration says otherwise.
             </p>
             <div class="add-tracker">
               <span class="spacer"></span>
@@ -986,6 +987,9 @@
                 <div class="who">
                   <span class="mono address" title={tracker.url}>{tracker.url}</span>
                   <span class={['note', tracker.state]}>{trackerNote(tracker)}</span>
+                  {#if tracker.moved}
+                    <span class="note moved">Moved here from an earlier tier because it kept failing</span>
+                  {/if}
                 </div>
                 {#if detail}
                   <button

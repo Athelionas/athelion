@@ -154,12 +154,56 @@ impl Default for Peers {
     }
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Trackers {
     /// Permit trackers and peers on loopback, private and link-local
     /// addresses. Leave disabled unless the local network is needed.
     pub allow_private_addresses: bool,
+    /// What is done about a tracker that keeps failing.
+    pub failing: Failing,
+    /// How many minutes after a tracker was moved a tier later it is
+    /// first asked whether it works again; the wait doubles with each
+    /// failure, up to `probe_longest_minutes`.
+    pub probe_first_minutes: u32,
+    pub probe_longest_minutes: u32,
+    /// Ask the trackers of private torrents beside the one of their tier
+    /// that answers, as those of other torrents are.
+    pub probe_private: bool,
+}
+
+impl Default for Trackers {
+    fn default() -> Self {
+        Trackers { allow_private_addresses: false, failing: Failing::default(), probe_first_minutes: 5, probe_longest_minutes: 60, probe_private: false }
+    }
+}
+
+impl Trackers {
+    /// As the engine takes it. Waits of no minutes are taken as one.
+    pub fn failing(&self) -> athelion_core::tracker::Failing {
+        use athelion_core::tracker::Moves;
+        let minutes = |minutes: u32| std::time::Duration::from_secs(u64::from(minutes.max(1)) * 60);
+        let mut failing = athelion_core::tracker::Failing::default();
+        failing.moves = match self.failing {
+            Failing::Off => Moves::Off,
+            Failing::Demote => Moves::Demote,
+            Failing::Promote => Moves::Promote,
+        };
+        failing.probe_first = minutes(self.probe_first_minutes);
+        failing.probe_longest = minutes(self.probe_longest_minutes.max(self.probe_first_minutes));
+        failing.probe_private = self.probe_private;
+        failing
+    }
+}
+
+/// See `athelion_core::tracker::Moves`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Failing {
+    Off,
+    Demote,
+    #[default]
+    Promote,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -279,6 +323,28 @@ mod tests {
 
         let text = "state_dir = '/a'\ndownload_dir = '/b'\n[dht]\nenabled = false";
         assert!(!toml::from_str::<Config>(text).unwrap().dht.enabled);
+    }
+
+    #[test]
+    fn says_what_is_done_about_failing_trackers() {
+        use athelion_core::tracker::Moves;
+        use std::time::Duration;
+        let parse = |trackers: &str| {
+            toml::from_str::<Config>(&format!("state_dir = '/a'\ndownload_dir = '/b'\n[trackers]\n{trackers}")).map(|config| config.trackers.failing())
+        };
+        let default = parse("").unwrap();
+        assert_eq!((default.moves, default.probe_private), (Moves::Promote, false));
+        assert_eq!((default.probe_first, default.probe_longest), (Duration::from_secs(300), Duration::from_secs(3600)));
+        assert_eq!(parse("failing = 'demote'").unwrap().moves, Moves::Demote);
+        assert_eq!(parse("failing = 'off'").unwrap().moves, Moves::Off);
+        let set = parse("probe_first_minutes = 10\nprobe_longest_minutes = 120\nprobe_private = true").unwrap();
+        assert_eq!((set.probe_first, set.probe_longest, set.probe_private), (Duration::from_secs(600), Duration::from_secs(7200), true));
+        // No wait of nothing, and the longest is no shorter than the first.
+        let odd = parse("probe_first_minutes = 0\nprobe_longest_minutes = 0").unwrap();
+        assert_eq!((odd.probe_first, odd.probe_longest), (Duration::from_secs(60), Duration::from_secs(60)));
+        let odd = parse("probe_first_minutes = 30\nprobe_longest_minutes = 10").unwrap();
+        assert_eq!((odd.probe_first, odd.probe_longest), (Duration::from_secs(1800), Duration::from_secs(1800)));
+        assert!(parse("failing = 'sometimes'").is_err());
     }
 
     #[test]

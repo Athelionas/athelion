@@ -1067,6 +1067,27 @@ test.describe('the trackers', () => {
     expect(Buffer.from(await (await daemon.request('GET', `/torrents/${id}/file`)).arrayBuffer()).toString('latin1')).not.toContain('announce');
   });
 
+  test('a tracker that was moved a tier later for failing is marked', async ({ app, daemon }) => {
+    await daemon.seed('mock-moved', PIECE, { trackers: [[TRACKER], [TRACKER_UDP]] });
+    // A tracker is moved after three failed announces, minutes apart:
+    // the daemon's answer is given as it is then.
+    await app.route('**/api/v1/torrents/*/trackers', async (route) => {
+      const response = await route.fetch();
+      const listed = (await response.json()) as { url: string; moved: boolean }[];
+      expect(listed.map((tracker) => tracker.moved)).toEqual([false, false]);
+      await route.fulfill({ response, json: listed.map((tracker) => ({ ...tracker, moved: tracker.url === TRACKER_UDP })) });
+    });
+    const pane = await open(app, 'mock-moved');
+    const rows = section(pane, 'Trackers').locator('ol.trackers > li');
+    await expect(rows).toHaveCount(2);
+    await expect(rows.nth(1).locator('.note.moved')).toHaveText('Moved here from an earlier tier because it kept failing');
+    await expect(rows.nth(0).locator('.note.moved')).toHaveCount(0);
+    // The note has a line of its own below the tracker's state.
+    const [state, note] = await Promise.all([rows.nth(1).locator('.note').first().boundingBox(), rows.nth(1).locator('.note.moved').boundingBox()]);
+    expect(note!.y).toBeGreaterThanOrEqual(state!.y + state!.height - 1);
+    await look(app, 'trackers-moved', section(pane, 'Trackers'));
+  });
+
   test('the whole list of trackers is edited as text, tiers and all', async ({ app, daemon }) => {
     const id = await daemon.add(announced('mock-list'));
     const pane = await open(app, 'mock-list');

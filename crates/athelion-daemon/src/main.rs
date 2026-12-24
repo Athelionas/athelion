@@ -211,6 +211,7 @@ async fn run(config_path: &Path) -> Result<(), AnyError> {
     // A range that no longer parses is left out, not fatal.
     settings.banned_ranges = db.banned_ranges()?.iter().filter_map(|range| range.parse().ok()).collect();
     settings.policy = Policy::default().with_private_addresses(config.trackers.allow_private_addresses);
+    settings.failing_trackers = config.trackers.failing();
     settings.dht = match config.dht.enabled {
         true => Some(dht::Config::new(config.dht.bootstrap.clone(), db.dht_nodes()?)),
         false => None,

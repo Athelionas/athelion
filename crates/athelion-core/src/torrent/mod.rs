@@ -150,6 +150,8 @@ const RENDEZVOUS_RETURN: Duration = Duration::from_secs(8);
 const DHT_INTERVAL: Duration = Duration::from_secs(15 * 60);
 /// After this many failed announces in a row a tracker is moved a tier later.
 const DEMOTE_AFTER: u32 = 3;
+/// After this many answers in a row a tracker that was moved goes back.
+const PROMOTE_AFTER: u32 = 3;
 const DHT_RETRY_INTERVAL: Duration = Duration::from_secs(2 * 60);
 
 /// When a file of a torrent is downloaded, if at all.
@@ -197,6 +199,14 @@ pub struct Options {
     pub file_priorities: Vec<(usize, Priority)>,
     /// Tracker tiers to use in place of those in the metainfo.
     pub trackers: Option<Vec<Vec<String>>>,
+    /// The tiers as they were before the torrent moved trackers that kept
+    /// failing, if `trackers` has some of them moved: where those go
+    /// back to when they work again. Without it `trackers` is taken to
+    /// be where every tracker belongs.
+    pub tracker_home: Option<Vec<Vec<String>>>,
+    /// The trackers that `trackers` has away from where `tracker_home`
+    /// has them.
+    pub demoted_trackers: Vec<String>,
     /// Web seeds to use in place of those in the metainfo.
     pub web_seeds: Option<Vec<String>>,
     /// Download pieces in order instead of rarest first. See
@@ -230,6 +240,8 @@ impl Options {
             resume: None,
             file_priorities: Vec::new(),
             trackers: None,
+            tracker_home: None,
+            demoted_trackers: Vec::new(),
             web_seeds: None,
             sequential: false,
             edges_first: false,
@@ -249,8 +261,8 @@ struct Tuning {
     group: Mutex<Option<RateGroup>>,
     sequential: AtomicBool,
     edges_first: AtomicBool,
-    /// The trackers the torrent moved a tier later, until asked for.
-    demoted: Mutex<Vec<String>>,
+    /// The trackers the torrent moved between tiers, until asked for.
+    moves: Mutex<Vec<TrackerMove>>,
 }
 
 impl Tuning {
@@ -258,6 +270,17 @@ impl Tuning {
     fn group(&self) -> Option<RateGroup> {
         self.group.lock().expect("rate group lock").clone()
     }
+}
+
+/// A tracker that a torrent moved between tiers, as
+/// [`Torrent::take_tracker_moves`] reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TrackerMove {
+    /// A tier later, having kept failing.
+    Demoted(String),
+    /// Back to the tier it came from, working again.
+    Promoted(String),
 }
 
 /// How a tracker's last announce went.
@@ -534,7 +557,7 @@ impl Torrent {
             group: Mutex::new(options.group.clone()),
             sequential: AtomicBool::new(options.sequential),
             edges_first: AtomicBool::new(options.edges_first),
-            demoted: Mutex::default(),
+            moves: Mutex::default(),
         });
         let task = {
             let (session, resume, file, tuning, known) = (session.clone(), resume.clone(), file.clone(), tuning.clone(), known.clone());
@@ -698,25 +721,36 @@ impl Torrent {
         }
     }
 
-    /// The trackers the torrent has moved one tier later since this was
-    /// last asked, in the order it did so. A tracker whose announce
-    /// fails is tried last in its tier from then on; one that fails
-    /// three times in a row is moved to the end of the next tier, if
-    /// there is one, as [`tracker::demote`]
-    /// does. Whoever keeps the tiers for a later start applies the same
-    /// to what it keeps.
-    pub fn take_demoted_trackers(&self) -> Vec<String> {
-        std::mem::take(&mut *self.tuning.demoted.lock().expect("demoted lock"))
+    /// The trackers the torrent has moved between tiers since this was
+    /// last asked, in the order it did so: one that failed three times
+    /// in a row a tier later, as [`tracker::demote`] does, and
+    /// one of those that works again back to its tier, as
+    /// [`tracker::promote`] does (see
+    /// [`Settings::failing_trackers`](crate::session::Settings::failing_trackers)).
+    /// Whoever keeps the tiers for a later start applies the same to
+    /// what it keeps, and gives it back in [`Options::trackers`],
+    /// [`Options::tracker_home`] and [`Options::demoted_trackers`].
+    pub fn take_tracker_moves(&self) -> Vec<TrackerMove> {
+        std::mem::take(&mut *self.tuning.moves.lock().expect("moves lock"))
     }
 
     /// Moves a tracker one tier later, as the torrent does by itself to
-    /// one that keeps failing; it is then among those that
-    /// [`take_demoted_trackers`](Torrent::take_demoted_trackers) returns.
+    /// one that keeps failing; the move is then among those that
+    /// [`take_tracker_moves`](Torrent::take_tracker_moves) returns.
     pub fn demote_tracker(&self, url: &str) {
         self.command(Event::Demote(url.to_owned()));
     }
 
-    /// Replaces the tracker tiers. Tiers that stay the same keep running;
+    /// Moves a tracker that was moved later back to its tier, as the
+    /// torrent does by itself to one that works again.
+    pub fn promote_tracker(&self, url: &str) {
+        self.command(Event::Promote(url.to_owned()));
+    }
+
+    /// Replaces the tracker tiers. A tracker belongs where these have
+    /// it; one that the torrent had moved for failing may still go back
+    /// if these leave it alone, as [`tracker::rearrange`]
+    /// says. Tiers that stay the same keep running;
     /// removed trackers are not told that the torrent stopped.
     pub fn set_trackers(&self, tiers: Vec<Vec<String>>) {
         self.command(Event::SetTrackers(tiers));
@@ -936,6 +970,8 @@ pub(crate) enum Event {
     SetTrackers(Vec<Vec<String>>),
     /// A tracker failed several times in a row.
     Demote(String),
+    /// A tracker that was moved later answered several times in a row.
+    Promote(String),
     Reannounce,
     /// Close the connection to a peer and forget its address.
     Disconnect(SocketAddr),

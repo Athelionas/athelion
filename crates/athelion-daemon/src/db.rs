@@ -174,6 +174,17 @@ pub struct TorrentRecord {
     /// Tracker tiers set by the user in place of the torrent's own.
     #[serde(default)]
     pub trackers: Option<Vec<Vec<String>>>,
+    /// The tiers as they were before trackers that kept failing were
+    /// moved a tier later, while `trackers` has some of them moved.
+    #[serde(default)]
+    pub tracker_home: Option<Vec<Vec<String>>>,
+    /// The trackers that `trackers` has away from where they belong.
+    #[serde(default)]
+    pub demoted_trackers: Vec<String>,
+    /// Whether tiers kept by a release that moved trackers without
+    /// noting where from (0.10.0, 0.10.1) were looked at for such.
+    #[serde(default)]
+    pub tracker_moves_known: bool,
     /// Web seeds set by the user in place of the torrent's own.
     #[serde(default)]
     pub web_seeds: Option<Vec<String>>,
@@ -772,6 +783,9 @@ mod tests {
             renaming_to: None,
             queue_rank: 0,
             trackers: None,
+            tracker_home: None,
+            demoted_trackers: Vec::new(),
+            tracker_moves_known: false,
             web_seeds: None,
             uploaded: 7,
             downloaded: 9,

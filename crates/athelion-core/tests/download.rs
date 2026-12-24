@@ -12,7 +12,7 @@ use athelion_core::metainfo::Metainfo;
 use athelion_core::session::Encryption;
 use athelion_core::session::Session;
 use athelion_core::session::{Settings, UtpMode};
-use athelion_core::torrent::{Options, Priority, State, Torrent, TrackerState};
+use athelion_core::torrent::{Options, Priority, State, Torrent, TrackerInfo, TrackerMove, TrackerState};
 use athelion_core::tracker::Policy;
 use athelion_core::wire::{self, Block, HANDSHAKE_LEN, Handshake, Message};
 use sha1::{Digest, Sha1};
@@ -214,6 +214,77 @@ async fn local_session() -> Session {
 /// In a tier, the tracker that answers is listed first and those that
 /// failed last, wherever the torrent names them.
 #[tokio::test(flavor = "multi_thread")]
+async fn asks_a_tracker_that_was_moved_whether_it_works_again() {
+    use athelion_core::tracker::{Failing, Moves};
+    let data = payload();
+    let open = build_torrent(&data, None);
+    // The same as a private torrent: the flag is the last key of the info.
+    let private = [&open[..open.len() - 2], b"7:privatei1eee"].concat();
+    let (open, private) = (Metainfo::from_bytes(&open).unwrap(), Metainfo::from_bytes(&private).unwrap());
+    assert!(private.private && !open.private);
+    let seeder = spawn_seeder(data.clone(), open.info_hash, Arc::new(AtomicBool::new(false))).await;
+    let heard_stays: Arc<Mutex<Vec<String>>> = Arc::default();
+    let heard_moved: Arc<Mutex<Vec<String>>> = Arc::default();
+    let (stays, moved) = (spawn_tracker(seeder, heard_stays.clone()).await, spawn_tracker(seeder, heard_moved.clone()).await);
+    let cases = [
+        (Moves::Promote, &open, false, true),
+        (Moves::Demote, &open, false, false),
+        (Moves::Off, &open, false, false),
+        // Two trackers of a tier hear of a private torrent only if allowed.
+        (Moves::Promote, &private, false, false),
+        (Moves::Promote, &private, true, true),
+    ];
+    for (case, (moves, meta, private_too, asked)) in cases.into_iter().enumerate() {
+        let mut settings = Settings::default();
+        settings.policy = Policy::default().with_private_addresses(true);
+        settings.failing_trackers = Failing::default();
+        settings.failing_trackers.moves = moves;
+        settings.failing_trackers.probe_first = Duration::from_millis(300);
+        settings.failing_trackers.probe_private = private_too;
+        let session = Session::bind("127.0.0.1:0".parse().unwrap(), settings).await.unwrap();
+        let dir = temp_dir(&format!("asks_a_tracker_that_was_moved_{case}"));
+        let mut options = Options::new(dir.clone());
+        options.trackers = Some(vec![vec![stays.clone(), moved.clone()]]);
+        options.tracker_home = Some(vec![vec![moved.clone()], vec![stays.clone()]]);
+        options.demoted_trackers = vec![moved.clone()];
+        let torrent = session.add(meta.clone(), options).unwrap();
+        // A tier's trackers are tried in an order of chance: the one that
+        // was moved may be the one the tier announces to, and the other
+        // is then not asked at all.
+        let working =
+            |listed: &[TrackerInfo]| -> Vec<String> { listed.iter().filter(|info| info.state == TrackerState::Working).map(|info| info.url.clone()).collect() };
+        let mut listed = torrent.trackers().await;
+        for _ in 0..300 {
+            if working(&listed).contains(&moved) || (!asked && !working(&listed).is_empty()) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            listed = torrent.trackers().await;
+        }
+        if asked {
+            assert!(working(&listed).contains(&moved), "case {case}: {listed:?}");
+        } else {
+            // Time for a question that must not come.
+            tokio::time::sleep(Duration::from_millis(900)).await;
+            listed = torrent.trackers().await;
+            assert_eq!(working(&listed).len(), 1, "case {case}: {listed:?}");
+        }
+        assert_eq!(listed.iter().map(|info| info.tier).collect::<Vec<_>>(), [0, 0], "case {case}: {listed:?}");
+        assert!(torrent.take_tracker_moves().is_empty());
+        torrent.stop().await;
+        // Whoever heard of the torrent hears of its end: also the one
+        // asked beside the tracker the tier announces to. Where none is
+        // asked so, only one of the two heard anything.
+        let (heard_stays, heard_moved) = (std::mem::take(&mut *heard_stays.lock().unwrap()), std::mem::take(&mut *heard_moved.lock().unwrap()));
+        for heard in [&heard_stays, &heard_moved] {
+            assert!(heard.is_empty() || heard.last().is_some_and(|event| event == "stopped"), "case {case}: {heard_stays:?} {heard_moved:?}");
+        }
+        assert_eq!(heard_stays.is_empty() || heard_moved.is_empty(), !asked || heard_stays.is_empty(), "case {case}: {heard_stays:?} {heard_moved:?}");
+        assert!(!asked || !heard_moved.is_empty(), "case {case}: {heard_stays:?} {heard_moved:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn lists_the_trackers_of_a_tier_that_failed_last() {
     let data = payload();
     let info_hash = Metainfo::from_bytes(&build_torrent(&data, None)).unwrap().info_hash;
@@ -243,7 +314,7 @@ async fn lists_the_trackers_of_a_tier_that_failed_last() {
     // A tracker that keeps failing leaves its tier for the next, at its
     // end, and the tier it leaves empty is gone. Said here by hand, as
     // the torrent says it of one after three failures in a row.
-    assert!(torrent.take_demoted_trackers().is_empty());
+    assert!(torrent.take_tracker_moves().is_empty());
     torrent.demote_tracker(&dead(1));
     torrent.demote_tracker(&dead(3)); // of the last tier: stays
     torrent.demote_tracker(&tracker);
@@ -257,10 +328,62 @@ async fn lists_the_trackers_of_a_tier_that_failed_last() {
         tokio::time::sleep(Duration::from_millis(10)).await;
         listed = torrent.trackers().await;
     }
-    assert_eq!(torrent.take_demoted_trackers(), [dead(1), tracker.clone(), dead(2)]);
-    assert!(torrent.take_demoted_trackers().is_empty());
+    let demoted = |url: &str| TrackerMove::Demoted(url.to_owned());
+    assert_eq!(torrent.take_tracker_moves(), [demoted(&dead(1)), demoted(&tracker), demoted(&dead(2))]);
+    assert!(torrent.take_tracker_moves().is_empty());
     assert_eq!(listed.iter().map(|info| info.tier).collect::<Vec<_>>(), [0, 0, 0, 0], "{listed:?}");
     assert_eq!((listed[0].url.as_str(), listed[0].state), (tracker.as_str(), TrackerState::Working), "{listed:?}");
+
+    // One that works again goes back to the tier it came from: said by
+    // hand here as well. That tier is gone, all three having left it,
+    // and is there again for the first that returns; the next joins it.
+    let tiers_of = |listed: &[TrackerInfo]| -> Vec<Vec<String>> {
+        let mut tiers = vec![Vec::new(); listed.iter().map(|info| info.tier + 1).max().unwrap_or(0)];
+        listed.iter().for_each(|info| tiers[info.tier].push(info.url.clone()));
+        tiers.iter_mut().for_each(|tier| tier.sort());
+        tiers
+    };
+    let sorted = |mut urls: Vec<String>| {
+        urls.sort();
+        urls
+    };
+    torrent.promote_tracker(&tracker);
+    torrent.promote_tracker(&dead(3)); // never moved: nothing happens
+    let mut listed = torrent.trackers().await;
+    for _ in 0..1000 {
+        if listed.iter().any(|info| info.tier == 1) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        listed = torrent.trackers().await;
+    }
+    assert_eq!(tiers_of(&listed), [vec![tracker.clone()], sorted(vec![dead(1), dead(2), dead(3)])], "{listed:?}");
+    torrent.promote_tracker(&dead(2));
+    for _ in 0..1000 {
+        if listed.iter().filter(|info| info.tier == 0).count() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        listed = torrent.trackers().await;
+    }
+    assert_eq!(tiers_of(&listed), [sorted(vec![tracker.clone(), dead(2)]), sorted(vec![dead(1), dead(3)])], "{listed:?}");
+    let promoted = |url: &str| TrackerMove::Promoted(url.to_owned());
+    assert_eq!(torrent.take_tracker_moves(), [promoted(&tracker), promoted(&dead(2))]);
+    // Tiers set by hand are where every tracker belongs from then on.
+    torrent.set_trackers(vec![vec![dead(1)], vec![tracker.clone()]]);
+    torrent.promote_tracker(&dead(1));
+    let mut listed = torrent.trackers().await;
+    for _ in 0..1000 {
+        if listed.len() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        listed = torrent.trackers().await;
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let listed = torrent.trackers().await;
+    assert_eq!(tiers_of(&listed), [vec![dead(1)], vec![tracker.clone()]], "{listed:?}");
+    assert!(torrent.take_tracker_moves().is_empty());
     torrent.stop().await;
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -41,6 +41,9 @@ pub(super) struct Swarm {
     pub numbers: Box<dyn Fn() -> [u64; 3] + Send + Sync>,
     /// Wakes the task for an early announce.
     pub reannounce: Arc<Notify>,
+    /// Whether the tracker was moved a tier later for failing: it is
+    /// then watched for working again.
+    pub away: bool,
 }
 
 /// An offer that waits for its answer.
@@ -153,6 +156,8 @@ pub(super) async fn signal_loop(
     let mut seeding = *phase.borrow_and_update() == Phase::Seeding;
     let mut event = Some("started");
     let (mut failures, mut warned, mut retiring) = (0u32, false, false);
+    // How often in a row the tracker answered an announce.
+    let mut answers = 0u32;
     loop {
         update(&|info| info.state = TrackerState::Announcing);
         let connected = timeout(CONNECT_TIMEOUT, connect(&url, session.policy.allow_private_addresses)).await;
@@ -263,6 +268,11 @@ pub(super) async fn signal_loop(
                 let (seeders, leechers) = (count("complete"), count("incomplete"));
                 let next = SystemTime::now() + interval.saturating_sub(announced.elapsed());
                 (failures, warned) = (0, false);
+                // One that was moved for failing and answers again goes back.
+                answers += 1;
+                if swarm.away && answers == PROMOTE_AFTER && session.failing_trackers.moves == tracker::Moves::Promote {
+                    let _ = events.send(Event::Promote(url.clone())).await;
+                }
                 update(&|info| {
                     (info.state, info.error, info.next_announce) = (TrackerState::Working, None, Some(next));
                     (info.seeders, info.leechers) = (seeders.or(info.seeders), leechers.or(info.leechers));
@@ -327,7 +337,8 @@ pub(super) async fn signal_loop(
         // Not connected: there is nobody to tell of a stop, and the next
         // attempt waits a minute, then two, four and so on.
         failures += 1;
-        if failures == DEMOTE_AFTER {
+        answers = 0;
+        if failures == DEMOTE_AFTER && session.failing_trackers.moves != tracker::Moves::Off {
             let _ = events.send(Event::Demote(url.clone())).await;
         }
         let wait = (MIN_ANNOUNCE_INTERVAL * 2u32.saturating_pow((failures - 1).min(8))).min(MAX_ANNOUNCE_INTERVAL);
@@ -367,7 +378,7 @@ pub(crate) fn for_link(trackers: &[String], info_hash: [u8; 20], session: &Arc<S
     for url in trackers.iter().filter(|url| tracker::is_websocket(url) && tracker::check_url(url).is_ok()) {
         // The size is unknown until the metadata arrives.
         let numbers = Box::new(|| [0, 0, 1]);
-        let swarm = Swarm { info_hash, session: session.clone(), numbers, reannounce: Arc::default() };
+        let swarm = Swarm { info_hash, session: session.clone(), numbers, reannounce: Arc::default(), away: false };
         let (url, events) = (url.clone(), events.clone());
         tasks.spawn(async move {
             // Nothing of a torrent is there yet: no list of trackers to

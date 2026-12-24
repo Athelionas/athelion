@@ -174,6 +174,13 @@ pub(super) struct Actor {
     /// The first and the last piece of every selected file.
     edges: Bitfield,
     tiers: Vec<Tier>,
+    /// The tiers as they were before trackers that kept failing were
+    /// moved, and the trackers that are away from where those have them.
+    home: Vec<Vec<String>>,
+    away: Vec<String>,
+    /// How often each tracker went back to its tier, to be slower to ask
+    /// one again that goes back and forth.
+    returned: HashMap<String, u32>,
     announcer: JoinSet<()>,
     bytes_have: u64,
     bytes_wanted: u64,
@@ -343,6 +350,9 @@ pub(super) async fn run(
         rank: vec![RANK_NORMAL; piece_count as usize],
         edges: Bitfield::new(piece_count),
         tiers: Vec::new(),
+        home: Vec::new(),
+        away: Vec::new(),
+        returned: HashMap::new(),
         announcer: JoinSet::new(),
         bytes_have: have.ones().map(|i| u64::from(meta.piece_len(i))).sum(),
         bytes_wanted: 0,
@@ -401,7 +411,10 @@ pub(super) async fn run(
     // Every tier is announced to independently, so one dead tracker does
     // not hold up the others.
     drop(phase_rx);
-    actor.set_trackers(options.trackers.unwrap_or_else(|| actor.meta.trackers.clone()));
+    let tiers = options.trackers.unwrap_or_else(|| actor.meta.trackers.clone());
+    actor.home = options.tracker_home.unwrap_or_else(|| tiers.clone());
+    actor.away = options.demoted_trackers;
+    actor.arrange(tiers);
     for event in deferred {
         actor.handle(event)?;
     }
@@ -481,7 +494,8 @@ impl Actor {
                 let shared = self.shared.clone();
                 let numbers = Box::new(move || [&shared.uploaded, &shared.downloaded, &shared.left].map(|number| number.load(Ordering::Relaxed)));
                 let (info_hash, session, reannounce) = (self.shared.info_hash, self.shared.session.clone(), self.shared.reannounce.clone());
-                let swarm = webtorrent::Swarm { info_hash, session, numbers, reannounce };
+                let away = self.away.contains(url);
+                let swarm = webtorrent::Swarm { info_hash, session, numbers, reannounce, away };
                 let (events, phase) = (self.events.clone(), self.phase.subscribe());
                 self.announcer.spawn(webtorrent::signal_loop(url.clone(), at, status.clone(), swarm, events, phase, retired));
                 retire
@@ -489,9 +503,26 @@ impl Actor {
             .collect()
     }
 
+    /// Replaces the tracker tiers as the torrent's owner says: where
+    /// these have a tracker is where it belongs from now on.
+    fn set_trackers(&mut self, tiers: Vec<Vec<String>>) {
+        let before: Vec<Vec<String>> = self.tiers.iter().map(|tier| tier.urls.clone()).collect();
+        (self.home, self.away) = tracker::rearrange(&before, &tiers, &self.home, &self.away);
+        self.returned.retain(|url, _| tiers.iter().flatten().any(|other| other == url));
+        self.arrange(tiers);
+    }
+
+    /// Notes a move of the torrent's own for whoever keeps the tiers.
+    fn moved(&self, tracker: TrackerMove) {
+        let mut moves = self.shared.tuning.moves.lock().expect("moves lock");
+        if moves.len() < MAX_TIERS * 64 {
+            moves.push(tracker);
+        }
+    }
+
     /// Replaces the tracker tiers, keeping the announce tasks of tiers
     /// that did not change.
-    fn set_trackers(&mut self, tiers: Vec<Vec<String>>) {
+    fn arrange(&mut self, tiers: Vec<Vec<String>>) {
         let mut old = std::mem::take(&mut self.tiers);
         for (index, urls) in fold_tiers(tiers).into_iter().enumerate() {
             let tier = match old.iter().position(|tier| tier.urls == urls) {
@@ -505,6 +536,7 @@ impl Actor {
                     let (retire, retired) = oneshot::channel();
                     self.announcer.spawn(announce_loop(
                         urls.clone(),
+                        urls.iter().map(|url| self.away.contains(url).then(|| self.returned.get(url).copied().unwrap_or(0))).collect(),
                         status.clone(),
                         self.shared.clone(),
                         self.events.clone(),
@@ -915,11 +947,25 @@ impl Actor {
                 let mut tiers: Vec<Vec<String>> = self.tiers.iter().map(|tier| tier.urls.clone()).collect();
                 if tracker::demote(&mut tiers, &url) {
                     tracing::info!(url, "the tracker keeps failing and is moved a tier later");
-                    self.set_trackers(tiers);
-                    let mut demoted = self.shared.tuning.demoted.lock().expect("demoted lock");
-                    if demoted.len() < MAX_TIERS * 64 {
-                        demoted.push(url);
+                    if !self.away.contains(&url) {
+                        self.away.push(url.clone());
                     }
+                    self.arrange(tiers);
+                    self.moved(TrackerMove::Demoted(url));
+                }
+            }
+            Event::Promote(url) => {
+                let mut tiers: Vec<Vec<String>> = self.tiers.iter().map(|tier| tier.urls.clone()).collect();
+                if self.away.contains(&url) {
+                    // Where it is may be where it belongs by now: it is
+                    // then only no longer one that was moved.
+                    if tracker::promote(&mut tiers, &self.home, &self.away, &url) {
+                        tracing::info!(url, "the tracker works again and is moved back to its tier");
+                    }
+                    self.away.retain(|other| *other != url);
+                    *self.returned.entry(url.clone()).or_default() += 1;
+                    self.arrange(tiers);
+                    self.moved(TrackerMove::Promoted(url));
                 }
             }
             Event::Reannounce => self.shared.reannounce.notify_waiters(),

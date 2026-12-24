@@ -6,6 +6,51 @@ Changes that are not released yet are collected under "Unreleased".
 
 ## Unreleased
 
+## 0.11.0
+
+### Added
+
+- A tracker that was moved a tier later for failing goes back to the
+  tier it came from once it works again. Behind a tracker that answers
+  it would never be asked, so it is asked on its own: first five
+  minutes after it was moved, then after ten, twenty and so on up to an
+  hour while it fails, and when it says once it answers. After three
+  answers in a row it is back, at the end of its tier, or in a tier of
+  its own where that tier was if the others have left it. One that goes
+  back and is moved again waits twice as long each time. A tracker asked
+  this way is told when the torrent stops. The log says at `info` level
+  when a tracker goes back.
+- `[trackers]` in the configuration file says what is done about
+  trackers that keep failing: `failing = "promote"` (the default),
+  `"demote"` (moved, and left there, as in 0.10) or `"off"` (never
+  moved), with `probe_first_minutes` and `probe_longest_minutes` for
+  the waits.
+- The list of a torrent's trackers marks those that were moved for
+  failing: a line in the web UI, `[moved a tier later for failing]` in
+  `athelion remote trackers`, `moved` in the API.
+- `athelion-core`: `Settings::failing_trackers` (`tracker::Failing`,
+  `tracker::Moves`), `Torrent::promote_tracker`, `tracker::promote`,
+  `tracker::rearrange`, and `Options::tracker_home` and
+  `Options::demoted_trackers` to start a torrent with trackers moved.
+
+### Changed
+
+- For private torrents, a tracker is no longer asked beside the one of
+  its tier that answers, so that no two trackers of a tier hear of such
+  a torrent unless the first fails: neither one that failed, to see
+  whether it fails again (as 0.10.0 did), nor one that was moved, to see
+  whether it works again. `probe_private = true` under `[trackers]`
+  allows both.
+- Tiers set by hand are where the trackers belong from then on. A
+  tracker that was moved for failing still goes back if the change left
+  it alone: if it is before, beside and after the same others as it was.
+- Trackers that 0.10.0 and 0.10.1 moved are recognised where the tiers
+  kept are the torrent's own with trackers moved later, and go back
+  like the others.
+- `athelion-core`: `Torrent::take_tracker_moves`, which also reports
+  trackers that went back, takes the place of
+  `Torrent::take_demoted_trackers`.
+
 ## 0.10.1
 
 ### Fixed

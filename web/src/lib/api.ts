@@ -102,6 +102,8 @@ export interface Tracker {
   /** Unix timestamps in seconds. */
   last_announce: number | null;
   next_announce: number | null;
+  /** Moved here from an earlier tier because it kept failing. */
+  moved: boolean;
 }
 
 export interface Peer {

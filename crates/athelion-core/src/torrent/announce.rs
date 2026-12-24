@@ -70,8 +70,11 @@ fn demote(order: &mut Vec<usize>, failed: Vec<usize>) {
     order.extend(failed);
 }
 
+/// `away` says of each tracker of the tier whether it was moved here for
+/// failing where it belongs, and how often it has gone back before.
 pub(super) async fn announce_loop(
     tier: Vec<String>,
+    away: Vec<Option<u32>>,
     status: Arc<Mutex<Vec<TrackerInfo>>>,
     shared: Arc<Shared>,
     events: mpsc::Sender<Event>,
@@ -112,8 +115,26 @@ pub(super) async fn announce_loop(
         })
         .collect();
     let mut warned = vec![false; tier.len()];
-    // How often in a row each tracker failed.
+    // How often in a row each tracker failed, and answered.
     let mut failures = vec![0u32; tier.len()];
+    let mut answers = vec![0u32; tier.len()];
+    // What is done about trackers that keep failing. Asking a tracker
+    // beside the one of the tier that answers is left for the trackers
+    // of private torrents unless the settings allow it.
+    let care = shared.session.failing_trackers;
+    let (moving, beside) = (care.moves != tracker::Moves::Off, care.moves != tracker::Moves::Off && (!shared.private || care.probe_private));
+    // A tracker that was moved here is asked now and then whether it
+    // works again: first after a while, and longer after each failure.
+    let longest = care.probe_longest.max(MIN_ANNOUNCE_INTERVAL);
+    let probed: Vec<bool> = (0..tier.len()).map(|at| away[at].is_some() && usable[at] && beside && care.moves == tracker::Moves::Promote).collect();
+    // One that went back and failed again waits twice as long each time.
+    let mut probe_wait: Vec<Duration> =
+        away.iter().map(|returned| care.probe_first.saturating_mul(2u32.pow(returned.unwrap_or(0).min(16))).min(longest)).collect();
+    let away: Vec<bool> = away.iter().map(Option::is_some).collect();
+    let mut probe_at: Vec<Instant> = probe_wait.iter().map(|wait| Instant::now() + *wait).collect();
+    // Trackers that answered beside the one the tier announces to: they
+    // are told of a stop as well.
+    let mut others: Vec<usize> = Vec::new();
     // A tracker that says it does not know the torrent by its other
     // info-hash is not asked about that one again.
     let mut refused = vec![false; tier.len()];
@@ -131,15 +152,18 @@ pub(super) async fn announce_loop(
             require_encryption: shared.session.encryption() == mse::Encryption::Require,
         };
         if event == tracker::Event::Stopped {
-            if let Some(url) = reachable {
-                let _ = timeout(STOP_ANNOUNCE_TIMEOUT, async {
+            let _ = timeout(STOP_ANNOUNCE_TIMEOUT, async {
+                if let Some(url) = reachable {
                     let _ = shared.session.trackers.announce(url, &request).await;
                     if let Some(other) = shared.other.filter(|_| told_of_other) {
                         let _ = shared.session.trackers.announce(url, &AnnounceRequest { info_hash: other, ..request.clone() }).await;
                     }
-                })
-                .await;
-            }
+                }
+                for url in others.iter().map(|at| &tier[*at]).filter(|url| Some(*url) != reachable) {
+                    let _ = shared.session.trackers.announce(url, &request).await;
+                }
+            })
+            .await;
             return;
         }
 
@@ -167,6 +191,14 @@ pub(super) async fn announce_loop(
                     reachable = Some(url);
                     answered = Some(at);
                     (warned[at], failures[at]) = (false, 0);
+                    answers[at] += 1;
+                    if away[at]
+                        && answers[at] == PROMOTE_AFTER
+                        && care.moves == tracker::Moves::Promote
+                        && events.send(Event::Promote(url.clone())).await.is_err()
+                    {
+                        return;
+                    }
                     order[..=position].rotate_right(1);
                     wait = response.interval.clamp(MIN_ANNOUNCE_INTERVAL, MAX_ANNOUNCE_INTERVAL);
                     event = tracker::Event::None;
@@ -219,8 +251,10 @@ pub(super) async fn announce_loop(
                     failed.push(at);
                     // One that keeps failing goes a tier later; the
                     // torrent starts the tiers that change anew.
-                    failures[at] += 1;
-                    if failures[at] == DEMOTE_AFTER && events.send(Event::Demote(url.clone())).await.is_err() {
+                    (failures[at], answers[at]) = (failures[at] + 1, 0);
+                    // Asked just now, it is not asked on its own as well.
+                    probe_at[at] = Instant::now() + probe_wait[at];
+                    if moving && failures[at] == DEMOTE_AFTER && events.send(Event::Demote(url.clone())).await.is_err() {
                         return;
                     }
                 }
@@ -230,7 +264,7 @@ pub(super) async fn announce_loop(
         // asked once more each time, until it answers or has failed
         // often enough to leave the tier: left alone, it would stay
         // where it is for good.
-        let again: Vec<usize> = order.iter().copied().filter(|at| answered.is_some() && failures[*at] > 0 && !failed.contains(at)).collect();
+        let again: Vec<usize> = order.iter().copied().filter(|at| beside && answered.is_some() && failures[*at] > 0 && !failed.contains(at)).collect();
         for at in again {
             let url = &tier[at];
             let result = shared.session.trackers.announce(url, &request).await;
@@ -239,6 +273,11 @@ pub(super) async fn announce_loop(
                 Ok(response) => {
                     debug!(url, peers = response.peers.len(), "a tracker that failed answers again");
                     (warned[at], failures[at]) = (false, 0);
+                    answers[at] += 1;
+                    probe_at[at] = Instant::now() + response.interval.clamp(MIN_ANNOUNCE_INTERVAL, longest);
+                    if !others.contains(&at) {
+                        others.push(at);
+                    }
                     update(at, &|info| {
                         (info.state, info.error, info.last_announce) = (TrackerState::Working, None, Some(now));
                         info.peers = Some(response.peers.len() as u32);
@@ -251,7 +290,8 @@ pub(super) async fn announce_loop(
                 Err(error) => {
                     debug!(url, %error, "tracker announce failed again");
                     update(at, &|info| (info.error, info.last_announce) = (Some(clean(&error.to_string())), Some(now)));
-                    failures[at] += 1;
+                    (failures[at], answers[at]) = (failures[at] + 1, 0);
+                    probe_at[at] = Instant::now() + probe_wait[at];
                     if failures[at] == DEMOTE_AFTER && events.send(Event::Demote(url.clone())).await.is_err() {
                         return;
                     }
@@ -283,8 +323,55 @@ pub(super) async fn announce_loop(
         let sleep = tokio::time::sleep(wait);
         tokio::pin!(sleep);
         loop {
+            // The tracker to ask next whether it works again; not the
+            // one the tier announces to, which shows that as it goes.
+            let next = (0..tier.len()).filter(|at| probed[*at] && answered != Some(*at)).min_by_key(|at| probe_at[*at]);
+            let probe = async {
+                match next {
+                    Some(at) => {
+                        tokio::time::sleep_until(probe_at[at].into()).await;
+                        (at, shared.session.trackers.announce(&tier[at], &AnnounceRequest { event: tracker::Event::None, ..request.clone() }).await)
+                    }
+                    None => std::future::pending().await,
+                }
+            };
             tokio::select! {
                 _ = &mut sleep => break,
+                (at, result) = probe => {
+                    let (url, now) = (&tier[at], SystemTime::now());
+                    match result {
+                        Ok(response) => {
+                            debug!(url, peers = response.peers.len(), "a tracker that was moved for failing answers");
+                            (warned[at], failures[at], answers[at]) = (false, 0, answers[at] + 1);
+                            // Again when it asks to be, but not as rarely as that may be.
+                            probe_at[at] = Instant::now() + response.interval.clamp(MIN_ANNOUNCE_INTERVAL, longest);
+                            if !others.contains(&at) {
+                                others.push(at);
+                            }
+                            update(at, &|info| {
+                                (info.state, info.error, info.last_announce) = (TrackerState::Working, None, Some(now));
+                                info.peers = Some(response.peers.len() as u32);
+                                (info.seeders, info.leechers) = (response.seeders.or(info.seeders), response.leechers.or(info.leechers));
+                            });
+                            if events.send(Event::Peers(response.peers)).await.is_err() {
+                                return;
+                            }
+                            if answers[at] == PROMOTE_AFTER && events.send(Event::Promote(url.clone())).await.is_err() {
+                                return;
+                            }
+                        }
+                        Err(error) => {
+                            debug!(url, %error, "a tracker that was moved for failing still fails");
+                            (failures[at], answers[at]) = (failures[at] + 1, 0);
+                            probe_wait[at] = probe_wait[at].saturating_mul(2).min(longest);
+                            probe_at[at] = Instant::now() + probe_wait[at];
+                            update(at, &|info| (info.state, info.error, info.last_announce) = (TrackerState::Failed, Some(clean(&error.to_string())), Some(now)));
+                            if failures[at] == DEMOTE_AFTER && events.send(Event::Demote(url.clone())).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
+                }
                 result = &mut scrape, if !scraped => {
                     scraped = true;
                     last_scrape = Some(Instant::now());

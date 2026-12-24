@@ -134,6 +134,24 @@ port_mapping = false
 # Refuse trackers and peers on loopback, private and link-local addresses,
 # which a hostile torrent could use to probe the local network.
 allow_private_addresses = false
+# A tracker whose announce failed is tried last in its tier. What else is
+# done about one that fails three times in a row:
+#   "promote"  it is moved to the end of the next tier, is asked there now
+#              and then whether it works again, and goes back to its tier
+#              after three answers in a row
+#   "demote"   it is moved and stays where it is
+#   "off"      it stays in its tier
+#failing = "promote"
+# A tracker that was moved is first asked again after so many minutes, and
+# after each failure twice as long, up to the longest wait.
+#probe_first_minutes = 5
+#probe_longest_minutes = 60
+# For private torrents, a tracker is asked beside the one of its tier that
+# answers only if this is set: two trackers of a tier then hear of the
+# torrent for a while, which the rules of some private trackers forbid.
+# Without it such a tracker is moved, and back, only by the announces
+# that are due anyway.
+#probe_private = false
 
 [dht]
 # The distributed hash table finds peers without a tracker and is needed

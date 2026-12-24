@@ -112,6 +112,14 @@ pub struct Settings {
     /// changes. The connections use the UDP port with the same number as
     /// the TCP port. It needs the crate's `webrtc` feature.
     pub webrtc: bool,
+    /// What is done about trackers that keep failing. Within its tier a
+    /// tracker that failed is tried last in any case. By default one
+    /// that fails three times in a row is moved to the end of the next
+    /// tier, is then asked again after five minutes, ten, twenty and so
+    /// on up to an hour, and goes back to its tier once it has answered
+    /// three times in a row; a torrent reports the moves through
+    /// [`Torrent::take_tracker_moves`](crate::torrent::Torrent::take_tracker_moves).
+    pub failing_trackers: tracker::Failing,
     /// Peer connections for all torrents together, counting those still
     /// being set up. Each torrent has its own, smaller limit as well.
     pub max_connections: usize,
@@ -159,6 +167,7 @@ impl Default for Settings {
             encryption: Encryption::default(),
             utp: UtpMode::default(),
             webrtc: false,
+            failing_trackers: tracker::Failing::default(),
             max_connections: DEFAULT_MAX_CONNECTIONS,
             also_listen: None,
             reserve_space: false,
@@ -188,6 +197,7 @@ pub(crate) struct Inner {
     reached: Reached,
     pub(crate) reserve_space: bool,
     pub(crate) anonymous: bool,
+    pub(crate) failing_trackers: tracker::Failing,
     /// Limits on payload data received from and sent to peers.
     pub(crate) down: RateLimiter,
     pub(crate) up: RateLimiter,
@@ -609,6 +619,7 @@ impl Session {
             reached: Reached::default(),
             reserve_space: settings.reserve_space,
             anonymous: settings.anonymous,
+            failing_trackers: settings.failing_trackers,
             down: RateLimiter::new(settings.limit_down),
             up: RateLimiter::new(settings.limit_up),
             per_peer: (AtomicU64::new(settings.peer_limit_down), AtomicU64::new(settings.peer_limit_up)),

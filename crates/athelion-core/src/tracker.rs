@@ -98,11 +98,115 @@ pub(crate) fn is_websocket(url: &str) -> bool {
     Url::parse(url).is_ok_and(|parsed| matches!(parsed.scheme(), "ws" | "wss"))
 }
 
+/// What a session does about trackers that keep failing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum Moves {
+    /// Nothing: every tracker stays in the tier it was given.
+    Off,
+    /// One that fails three times in a row is moved a tier later.
+    Demote,
+    /// Besides, one that was moved is asked now and then whether it
+    /// works again, and after three answers in a row goes back to the
+    /// tier it came from.
+    #[default]
+    Promote,
+}
+
+/// How a session treats trackers that keep failing: see
+/// [`Settings::failing_trackers`](crate::session::Settings::failing_trackers).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Failing {
+    /// Whether such trackers are moved, and back.
+    pub moves: Moves,
+    /// How long after a tracker was moved it is first asked again. Each
+    /// time it fails the wait doubles, up to `probe_longest`.
+    pub probe_first: Duration,
+    /// The longest wait between two such questions, and no shorter than
+    /// a minute. A tracker that answers is asked again when it says,
+    /// but no later than this.
+    pub probe_longest: Duration,
+    /// Whether the trackers of private torrents are asked beside the one
+    /// of their tier that answers: to see that one that failed fails
+    /// again, and that one that was moved works again. For a while two
+    /// trackers of a tier then hear of the torrent, which the operators
+    /// of some private trackers do not want. Without it, such a tracker
+    /// moves only by announces that were due anyway.
+    pub probe_private: bool,
+}
+
+impl Default for Failing {
+    fn default() -> Self {
+        Failing { moves: Moves::default(), probe_first: Duration::from_secs(5 * 60), probe_longest: Duration::from_secs(60 * 60), probe_private: false }
+    }
+}
+
+/// Moves a tracker back into the tier it came from: `home` are the tiers
+/// as they were before any tracker was moved, `away` the trackers that
+/// are not where `home` has them. It joins those of its tier that are
+/// still there, at the end; if none is, it gets a tier of its own where
+/// that tier was. Returns whether anything changed.
+pub fn promote(tiers: &mut Vec<Vec<String>>, home: &[Vec<String>], away: &[String], url: &str) -> bool {
+    let Some(at_home) = home.iter().position(|tier| tier.iter().any(|other| other == url)) else { return false };
+    if !tiers.iter().flatten().any(|other| other == url) {
+        return false;
+    }
+    let before = tiers.clone();
+    for tier in tiers.iter_mut() {
+        tier.retain(|other| other != url);
+    }
+    // Where a tracker has its home, if it is there at the moment.
+    let settled = |other: &String| (other != url && !away.contains(other)).then(|| home.iter().position(|tier| tier.contains(other))).flatten();
+    match tiers.iter().position(|tier| tier.iter().any(|other| settled(other) == Some(at_home))) {
+        Some(tier) => tiers[tier].push(url.to_owned()),
+        None => {
+            let later = tiers.iter().position(|tier| tier.iter().any(|other| settled(other).is_some_and(|theirs| theirs > at_home)));
+            tiers.insert(later.unwrap_or(tiers.len()), vec![url.to_owned()]);
+        }
+    }
+    tiers.retain(|tier| !tier.is_empty());
+    *tiers != before
+}
+
+/// What is left of the memory of moved trackers when the tiers are set
+/// by hand, from `before` to `after`: the tiers that count as home from
+/// then on, and the trackers that are away from them. Where the hand put
+/// a tracker is where it belongs. A tracker that was moved for failing
+/// stays one that may go back only if the hand left it alone: it is
+/// still there, and before, beside and after the same others (of those
+/// that both arrangements name).
+pub fn rearrange(before: &[Vec<String>], after: &[Vec<String>], home: &[Vec<String>], away: &[String]) -> (Vec<Vec<String>>, Vec<String>) {
+    let at = |tiers: &[Vec<String>], url: &String| tiers.iter().position(|tier| tier.contains(url));
+    let named = |tiers: &[Vec<String>], url: &String| at(tiers, url).is_some();
+    // Whether a tracker is before, beside or after every other as it was,
+    // of those that both arrangements name.
+    let alone = |url: &String| {
+        let (Some(was), Some(is)) = (at(before, url), at(after, url)) else { return false };
+        before.iter().flatten().all(|other| match (at(before, other), at(after, other)) {
+            (Some(theirs_was), Some(theirs_is)) => theirs_was.cmp(&was) == theirs_is.cmp(&is),
+            _ => true,
+        })
+    };
+    let mut candidates: Vec<String> = away.iter().filter(|url| alone(url)).cloned().collect();
+    // Home is the new arrangement with those trackers where they came from.
+    let old: Vec<Vec<String>> =
+        home.iter().map(|tier| tier.iter().filter(|url| named(after, url)).cloned().collect()).filter(|tier: &Vec<String>| !tier.is_empty()).collect();
+    let (mut home, mut still) = (after.to_vec(), Vec::new());
+    while let Some(url) = candidates.first().cloned() {
+        if promote(&mut home, &old, &candidates, &url) {
+            still.push(url);
+        }
+        candidates.remove(0);
+    }
+    (home, still)
+}
+
 /// Moves a tracker one tier later, to the end of that tier, and takes
 /// away the tier it leaves empty. Returns whether anything changed:
 /// nothing does for a tracker of the last tier or one the tiers do not
 /// name. A torrent does this to a tracker that keeps failing (see
-/// [`Torrent::take_demoted_trackers`](crate::torrent::Torrent::take_demoted_trackers)).
+/// [`Torrent::take_tracker_moves`](crate::torrent::Torrent::take_tracker_moves)).
 pub fn demote(tiers: &mut Vec<Vec<String>>, url: &str) -> bool {
     let Some(from) = tiers.iter().position(|tier| tier.iter().any(|other| other == url)) else { return false };
     if from + 1 >= tiers.len() {
@@ -942,5 +1046,57 @@ mod tests {
         assert!(!demote(&mut list, "a") && !demote(&mut list, "d") && !demote(&mut list, "x"));
         assert_eq!(list, tiers("c,b|d,a"));
         assert!(!demote(&mut Vec::new(), "a"));
+    }
+
+    #[test]
+    fn a_tracker_goes_back_to_the_tier_it_came_from() {
+        let tiers = |text: &str| -> Vec<Vec<String>> { text.split('|').map(|tier| tier.split(',').map(str::to_owned).collect()).collect() };
+        let away = |text: &str| -> Vec<String> { text.split(',').filter(|url| !url.is_empty()).map(str::to_owned).collect() };
+        let home = tiers("a,b|c|d,e");
+        // Beside the one of its tier that stayed, at the end.
+        let mut list = tiers("b|c,a|d,e");
+        assert!(promote(&mut list, &home, &away("a"), "a"));
+        assert_eq!(list, tiers("b,a|c|d,e"));
+        // From two tiers later as well, in one go.
+        let mut list = tiers("b|c|d,e,a");
+        assert!(promote(&mut list, &home, &away("a"), "a"));
+        assert_eq!(list, tiers("b,a|c|d,e"));
+        // Its tier is gone, both having left: it gets one where that was.
+        let mut list = tiers("c,a|d,e,b");
+        assert!(promote(&mut list, &home, &away("a,b"), "a"));
+        assert_eq!(list, tiers("a|c|d,e,b"));
+        assert!(promote(&mut list, &home, &away("b"), "b"));
+        assert_eq!(list, home);
+        // In the middle: before the first tier of those that belong later.
+        let mut list = tiers("a,b|d,e,c");
+        assert!(promote(&mut list, &home, &away("c"), "c"));
+        assert_eq!(list, home);
+        // After everything, when nothing that belongs later is at home.
+        let home = tiers("a|b");
+        let mut list = tiers("a,b");
+        assert!(promote(&mut list, &home, &away("b"), "b"));
+        assert_eq!(list, home);
+        // Tiers set by hand: a tracker that was moved may still go back
+        // if it was left alone, here while another was taken away,
+        let first = tiers("a,b|c|d,e");
+        let (before, moved) = (tiers("b|c,a|d,e"), away("a"));
+        assert_eq!(rearrange(&before, &tiers("b|c,a|d"), &first, &moved), (tiers("b,a|c|d"), away("a")));
+        assert_eq!(rearrange(&before, &tiers("b|a|d,e"), &first, &moved), (tiers("b,a|d,e"), away("a")));
+        assert_eq!(rearrange(&before, &tiers("x|b|c,a|d,e"), &first, &moved), (tiers("x|b,a|c|d,e"), away("a")));
+        // but belongs where the hand put it, or put another beside it;
+        assert_eq!(rearrange(&before, &tiers("b|c|a|d,e"), &first, &moved), (tiers("b|c|a|d,e"), away("")));
+        assert_eq!(rearrange(&before, &tiers("b|c,a,d|e"), &first, &moved), (tiers("b|c,a,d|e"), away("")));
+        assert_eq!(rearrange(&before, &tiers("b,a|c|d,e"), &first, &moved), (tiers("b,a|c|d,e"), away("")));
+        // and is forgotten with the torrent's other trackers.
+        assert_eq!(rearrange(&before, &tiers("b|c|d,e"), &first, &moved), (tiers("b|c|d,e"), away("")));
+        assert_eq!(rearrange(&before, &tiers("x"), &first, &moved), (tiers("x"), away("")));
+        // With nothing moved, the tiers are as they are set.
+        assert_eq!(rearrange(&first, &tiers("e|a"), &first, &[]), (tiers("e|a"), away("")));
+
+        // Nothing for one that is at home, or that either list does not name.
+        let mut list = tiers("a|b");
+        assert!(!promote(&mut list, &home, &[], "a") && !promote(&mut list, &home, &[], "x"));
+        assert!(!promote(&mut tiers("a"), &home, &[], "b"));
+        assert_eq!(list, home);
     }
 }

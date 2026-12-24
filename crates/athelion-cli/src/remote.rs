@@ -474,12 +474,13 @@ impl Daemon {
         for tracker in trackers.as_array().into_iter().flatten() {
             let count = |key: &str| tracker[key].as_u64().map_or("-".to_owned(), |n| n.to_string());
             println!(
-                "tier {}  {:<10}  seeds {:>5}  leechers {:>5}  {}{}",
+                "tier {}  {:<10}  seeds {:>5}  leechers {:>5}  {}{}{}",
                 tracker["tier"],
                 tracker["state"].as_str().unwrap_or("?"),
                 count("seeders"),
                 count("leechers"),
                 printable(tracker["url"].as_str().unwrap_or_default()),
+                if tracker["moved"].as_bool() == Some(true) { "  [moved a tier later for failing]" } else { "" },
                 tracker["error"].as_str().map(|error| format!("  ({})", printable(error))).unwrap_or_default(),
             );
         }
