@@ -21,7 +21,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
 
-use super::{Endpoint, QUEUE, Registration, Route};
+use super::{Endpoint, Held, QUEUE, Registration, Route};
 use crate::tracker::is_public;
 
 /// Connections that are being set up or are open, for the session.
@@ -168,7 +168,7 @@ impl Endpoint {
     /// Offers a connection. Returns the offer for a peer, and where its
     /// answer is to go; without one in time the offer is forgotten, as
     /// it is when that is dropped.
-    pub(crate) fn offer(self: &Arc<Self>, opened: Opened) -> io::Result<(String, oneshot::Sender<String>)> {
+    pub(crate) fn offer(self: &Arc<Self>, opened: Opened, held: Held) -> io::Result<(String, oneshot::Sender<String>)> {
         let (mut connection, name) = self.peer_connection()?;
         connection.create_data_channel(LABEL, None).map_err(failed)?;
         let offer = connection.create_offer(None).map_err(failed)?;
@@ -185,7 +185,7 @@ impl Endpoint {
             let Ok(answer) = RTCSessionDescription::answer(answer) else { return };
             endpoint.expect_from(&registration, &addrs);
             if connection.set_remote_description(Instant::now(), answer).is_ok() {
-                run(connection, &endpoint, locals, datagrams, opened).await;
+                run(connection, &endpoint, locals, datagrams, opened, held).await;
             }
             drop(registration);
         });
@@ -193,7 +193,7 @@ impl Endpoint {
     }
 
     /// Takes up the connection a peer offers. Returns the answer for it.
-    pub(crate) fn answer(self: &Arc<Self>, offer: &str, opened: Opened) -> io::Result<String> {
+    pub(crate) fn answer(self: &Arc<Self>, offer: &str, opened: Opened, held: Held) -> io::Result<String> {
         let (offer, addrs) = self.admitted(offer)?;
         let (mut connection, name) = self.peer_connection()?;
         connection.set_remote_description(Instant::now(), RTCSessionDescription::offer(offer).map_err(failed)?).map_err(failed)?;
@@ -206,7 +206,7 @@ impl Endpoint {
         self.expect_from(&registration, &addrs);
         let endpoint = self.clone();
         tokio::spawn(async move {
-            run(connection, &endpoint, locals, datagrams, opened).await;
+            run(connection, &endpoint, locals, datagrams, opened, held).await;
             drop(registration);
         });
         Ok(description)
@@ -222,6 +222,7 @@ async fn run(
     locals: [Option<SocketAddr>; 2],
     mut datagrams: mpsc::Receiver<(Vec<u8>, SocketAddr)>,
     opened: Opened,
+    held: Held,
 ) {
     let started = Instant::now();
     let mut opened = Some(opened);
@@ -243,6 +244,9 @@ async fn run(
                 RTCPeerConnectionEvent::OnConnectionStateChangeEvent(RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed) => break 'connection,
                 RTCPeerConnectionEvent::OnDataChannel(RTCDataChannelEvent::OnOpen(id)) if channel.is_none() => {
                     let (ours, theirs) = tokio::io::duplex(PIPE);
+                    if let Some(meeting) = held.lock().expect("meeting lock").as_ref() {
+                        meeting.opened();
+                    }
                     let handed = remote.zip(opened.take()).is_some_and(|(remote, opened)| opened.send((remote, theirs)).is_ok());
                     if !handed {
                         break 'connection;
@@ -325,9 +329,9 @@ mod tests {
     async fn carries_a_stream_between_two_endpoints() {
         let (offering, answering) = (endpoint(true).await, endpoint(true).await);
         let ((opened, first), (taken, second)) = (oneshot::channel(), oneshot::channel());
-        let (offer, answer) = offering.offer(opened).unwrap();
+        let (offer, answer) = offering.offer(opened, Held::default()).unwrap();
         assert!(offer.contains("a=candidate:"), "{offer}");
-        answer.send(answering.answer(&offer, taken).unwrap()).unwrap();
+        answer.send(answering.answer(&offer, taken, Held::default()).unwrap()).unwrap();
         let (to_answering, mut ours) = timeout(Duration::from_secs(20), first).await.unwrap().unwrap();
         let (to_offering, mut theirs) = timeout(Duration::from_secs(20), second).await.unwrap().unwrap();
         assert_eq!(Some(to_answering), answering.locals()[0]);
@@ -370,8 +374,8 @@ mod tests {
         const SIZE: usize = 8 << 20;
         let (offering, answering) = (endpoint(true).await, endpoint(true).await);
         let ((opened, first), (taken, second)) = (oneshot::channel(), oneshot::channel());
-        let (offer, answer) = offering.offer(opened).unwrap();
-        answer.send(answering.answer(&offer, taken).unwrap()).unwrap();
+        let (offer, answer) = offering.offer(opened, Held::default()).unwrap();
+        answer.send(answering.answer(&offer, taken, Held::default()).unwrap()).unwrap();
         let (_, mut ours) = timeout(Duration::from_secs(20), first).await.unwrap().unwrap();
         let (_, mut theirs) = timeout(Duration::from_secs(20), second).await.unwrap().unwrap();
         let written = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -411,8 +415,8 @@ mod tests {
         let size = std::env::var("ATHELION_BENCH_MIB").ok().and_then(|size| size.parse().ok()).unwrap_or(64usize) << 20;
         let (offering, answering) = (endpoint(true).await, endpoint(true).await);
         let ((opened, first), (taken, second)) = (oneshot::channel(), oneshot::channel());
-        let (offer, answer) = offering.offer(opened).unwrap();
-        answer.send(answering.answer(&offer, taken).unwrap()).unwrap();
+        let (offer, answer) = offering.offer(opened, Held::default()).unwrap();
+        answer.send(answering.answer(&offer, taken, Held::default()).unwrap()).unwrap();
         let (_, mut ours) = first.await.unwrap();
         let (_, mut theirs) = second.await.unwrap();
         let spent = || {
@@ -445,7 +449,7 @@ mod tests {
     async fn keeps_to_public_addresses_unless_allowed() {
         let public = endpoint(false).await;
         let (opened, _first) = oneshot::channel();
-        let (offer, _answer) = public.offer(opened).unwrap();
+        let (offer, _answer) = public.offer(opened, Held::default()).unwrap();
         assert!(!offer.contains("a=candidate:"), "{offer}");
         assert!(offer.contains("a=ice-ufrag:"));
 
@@ -453,14 +457,14 @@ mod tests {
         // in the place of this host's own; one that is not public is not.
         let _ = public.public.set(Box::new(|| Some("203.0.113.4:6881".parse().unwrap())));
         let (opened, _second) = oneshot::channel();
-        let (offer, _answer) = public.offer(opened).unwrap();
+        let (offer, _answer) = public.offer(opened, Held::default()).unwrap();
         let told: Vec<&str> = offer.lines().filter(|line| line.starts_with("a=candidate:")).collect();
         assert_eq!(told, ["a=candidate:1694498815 1 udp 1694498815 203.0.113.4 6881 typ srflx raddr 0.0.0.0 rport 0"]);
         assert!(RTCSessionDescription::offer(offer).is_ok());
         let inside = endpoint(false).await;
         let _ = inside.public.set(Box::new(|| Some("10.0.0.4:6881".parse().unwrap())));
         let (opened, _third) = oneshot::channel();
-        assert!(!inside.offer(opened).unwrap().0.contains("a=candidate:"));
+        assert!(!inside.offer(opened, Held::default()).unwrap().0.contains("a=candidate:"));
 
         let lines = [
             "v=0\r\n",

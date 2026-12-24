@@ -15,6 +15,7 @@ use tokio_tungstenite::tungstenite::Message as Frame;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 use super::*;
+use crate::webrtc::{Held, Stage};
 
 /// Connections offered with each announce while the torrent wants data.
 const OFFERS: usize = 5;
@@ -47,6 +48,8 @@ struct Offer {
     answer: oneshot::Sender<String>,
     open: oneshot::Receiver<(SocketAddr, DuplexStream)>,
     pending: OwnedSemaphorePermit,
+    /// Whom the connection is with, once the answer says so.
+    held: Held,
 }
 
 /// Bytes as these trackers write them in JSON: one character each.
@@ -179,10 +182,11 @@ pub(super) async fn signal_loop(
                 for _ in 0..wanted {
                     let (opened, open) = oneshot::channel();
                     let Ok(permit) = pending.clone().try_acquire_owned() else { break };
-                    let Ok((offer, answer)) = endpoint.offer(opened) else { break };
+                    let held = Held::default();
+                    let Ok((offer, answer)) = endpoint.offer(opened, held.clone()) else { break };
                     let id: [u8; 20] = rand::random();
                     made.push(json!({ "offer": { "type": "offer", "sdp": offer }, "offer_id": binary(&id) }));
-                    offers.insert(id, Offer { answer, open, pending: permit });
+                    offers.insert(id, Offer { answer, open, pending: permit, held });
                 }
                 let [uploaded, downloaded, left] = (swarm.numbers)();
                 let mut message = json!({
@@ -267,13 +271,15 @@ pub(super) async fn signal_loop(
             }
             let description = |key: &str| message.get(key).and_then(|described| described.get("sdp")).and_then(Value::as_str);
             let from = bytes20(message.get("peer_id")).filter(|from| *from != session.peer_id);
-            // Another peer's offer: taken while there is room for the connection.
+            // Another peer's offer: taken while there is room for the
+            // connection, and none with that peer made or in the making.
             if let (Some(offer), Some(offer_id), Some(from)) = (description("offer"), message.get("offer_id"), from)
                 && let Ok(permit) = pending.clone().try_acquire_owned()
                 && let Some(slot) = session.slot()
+                && let Some(meeting) = endpoint.meet(swarm.info_hash, from, Stage::Answered)
             {
                 let (opened, open) = oneshot::channel();
-                match endpoint.answer(offer, opened) {
+                match endpoint.answer(offer, opened, Arc::new(Mutex::new(Some(meeting)))) {
                     Ok(answer) => {
                         let reply = json!({
                             "action": "announce",
@@ -292,11 +298,19 @@ pub(super) async fn signal_loop(
                     Err(error) => debug!(url, %error, "an offer was not taken"),
                 }
             }
-            // The answer to one of our offers.
-            if let (Some(answer), Some(offer_id), Some(_)) = (description("answer"), bytes20(message.get("offer_id")), from)
+            // The answer to one of our offers. From a peer there is a
+            // connection with it is left, and the offer dropped, with one
+            // exception: where that connection is in the making by the
+            // peer's own offer, each side may have answered the other at
+            // the same moment, and leaving both would leave none.
+            if let (Some(answer), Some(offer_id), Some(from)) = (description("answer"), bytes20(message.get("offer_id")), from)
                 && let Some(offer) = offers.remove(&offer_id)
+                && matches!(endpoint.met(swarm.info_hash, from), None | Some(Stage::Answered))
                 && let Some(slot) = session.slot()
-                && offer.answer.send(answer.to_owned()).is_ok()
+                && {
+                    *offer.held.lock().expect("meeting lock") = endpoint.meet(swarm.info_hash, from, Stage::Offered);
+                    offer.answer.send(answer.to_owned()).is_ok()
+                }
             {
                 tokio::spawn(hand_over(offer.open, true, slot, offer.pending, events.clone()));
                 introduced += 1;
@@ -313,6 +327,9 @@ pub(super) async fn signal_loop(
         // Not connected: there is nobody to tell of a stop, and the next
         // attempt waits a minute, then two, four and so on.
         failures += 1;
+        if failures == DEMOTE_AFTER {
+            let _ = events.send(Event::Demote(url.clone())).await;
+        }
         let wait = (MIN_ANNOUNCE_INTERVAL * 2u32.saturating_pow((failures - 1).min(8))).min(MAX_ANNOUNCE_INTERVAL);
         let next = SystemTime::now() + wait;
         update(&|info| info.next_announce = Some(next));

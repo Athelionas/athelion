@@ -221,7 +221,10 @@
     if (target === id) trackers = await api.trackers(target).catch(() => trackers);
   }
 
-  /** Moves a tracker one tier earlier or later, into a tier of its own when it shared one. */
+  /**
+   * Moves a tracker one step earlier or later: out of a tier it shares into one of its own beside it, and from a
+   * tier of its own into the next one that way, at its end. So every arrangement can be reached with the arrows.
+   */
   function shiftTracker(url: string, by: -1 | 1) {
     editTrackers((tiers) => {
       const from = tiers.findIndex((tier) => tier.includes(url));
@@ -231,7 +234,8 @@
         tiers[from] = tiers[from].filter((other) => other !== url);
         tiers.splice(by < 0 ? from : from + 1, 0, [url]);
       } else if (tiers[from + by]) {
-        [tiers[from], tiers[from + by]] = [tiers[from + by], tiers[from]];
+        tiers[from + by].push(url);
+        tiers.splice(from, 1);
       }
       return tiers;
     }, by < 0 ? 'Moved the tracker earlier' : 'Moved the tracker later');
@@ -964,7 +968,7 @@
             ></textarea>
             <p class="more">
               One address a line. A blank line starts the next tier; the trackers of a tier are tried in turn until one
-              answers.
+              answers. One that keeps failing is moved a tier later.
             </p>
             <div class="add-tracker">
               <span class="spacer"></span>
@@ -986,7 +990,7 @@
                 {#if detail}
                   <button
                     class="icon-btn drop"
-                    title="Ask this tracker earlier: move it one tier up"
+                    title="Ask this tracker earlier: into the tier before, or out of a shared tier into one of its own before it"
                     aria-label="Move the tracker {tracker.url} one tier earlier"
                     disabled={!canShift(tracker, -1)}
                     onclick={() => shiftTracker(tracker.url, -1)}
@@ -995,7 +999,7 @@
                   </button>
                   <button
                     class="icon-btn drop"
-                    title="Ask this tracker later: move it one tier down"
+                    title="Ask this tracker later: into the tier after, or out of a shared tier into one of its own after it"
                     aria-label="Move the tracker {tracker.url} one tier later"
                     disabled={!canShift(tracker, 1)}
                     onclick={() => shiftTracker(tracker.url, 1)}

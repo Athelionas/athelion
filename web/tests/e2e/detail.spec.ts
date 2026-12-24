@@ -1033,12 +1033,22 @@ test.describe('the trackers', () => {
     // Earlier and later.
     await expect(trackers.getByRole('button', { name: `Move the tracker ${TRACKER} one tier earlier` })).toBeDisabled();
     await expect(trackers.getByRole('button', { name: `Move the tracker ${TRACKER_UDP} one tier later` })).toBeDisabled();
+    // From a tier of its own a tracker joins the next one that way, and from a shared tier it gets one of its own.
+    const tierMarks = rows.locator('.tier');
     await trackers.getByRole('button', { name: `Move the tracker ${TRACKER_UDP} one tier earlier` }).click();
     await expect(toast(app, 'Moved the tracker earlier')).toBeVisible();
+    await expect(tierMarks).toHaveText(['T1', 'T2', 'T2']);
+    expect(await tiersOf(daemon, id)).toEqual([[TRACKER], [second, TRACKER_UDP]]);
+    await trackers.getByRole('button', { name: `Move the tracker ${TRACKER_UDP} one tier earlier` }).click();
+    await expect(tierMarks).toHaveText(['T1', 'T2', 'T3']);
     await expect(rows.locator('.address')).toHaveText([TRACKER, TRACKER_UDP, second]);
     expect(await tiersOf(daemon, id)).toEqual([[TRACKER], [TRACKER_UDP], [second]]);
     await trackers.getByRole('button', { name: `Move the tracker ${TRACKER} one tier later` }).click();
-    await expect(toast(app, 'Moved the tracker later')).toBeVisible();
+    await expect(toast(app, 'Moved the tracker later').last()).toBeVisible();
+    await expect(tierMarks).toHaveText(['T1', 'T1', 'T2']);
+    expect(await tiersOf(daemon, id)).toEqual([[TRACKER_UDP, TRACKER], [second]]);
+    await trackers.getByRole('button', { name: `Move the tracker ${TRACKER} one tier later` }).click();
+    await expect(tierMarks).toHaveText(['T1', 'T2', 'T3']);
     await expect(rows.locator('.address')).toHaveText([TRACKER_UDP, TRACKER, second]);
     expect(await tiersOf(daemon, id)).toEqual([[TRACKER_UDP], [TRACKER], [second]]);
 

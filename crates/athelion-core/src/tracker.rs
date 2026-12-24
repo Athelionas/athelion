@@ -98,6 +98,24 @@ pub(crate) fn is_websocket(url: &str) -> bool {
     Url::parse(url).is_ok_and(|parsed| matches!(parsed.scheme(), "ws" | "wss"))
 }
 
+/// Moves a tracker one tier later, to the end of that tier, and takes
+/// away the tier it leaves empty. Returns whether anything changed:
+/// nothing does for a tracker of the last tier or one the tiers do not
+/// name. A torrent does this to a tracker that keeps failing (see
+/// [`Torrent::take_demoted_trackers`](crate::torrent::Torrent::take_demoted_trackers)).
+pub fn demote(tiers: &mut Vec<Vec<String>>, url: &str) -> bool {
+    let Some(from) = tiers.iter().position(|tier| tier.iter().any(|other| other == url)) else { return false };
+    if from + 1 >= tiers.len() {
+        return false;
+    }
+    tiers[from].retain(|other| other != url);
+    if !tiers[from + 1].iter().any(|other| other == url) {
+        tiers[from + 1].push(url.to_owned());
+    }
+    tiers.retain(|tier| !tier.is_empty());
+    true
+}
+
 /// Whether `url` is a tracker address this client can announce to. That
 /// of a WebSocket tracker is one if the crate is built with its `webrtc`
 /// feature; a session uses it only where its settings ask for such peers.
@@ -907,5 +925,22 @@ mod tests {
         }
         // A host name resolving to loopback is stopped by the resolver.
         assert!(client.announce("http://localhost:1/announce", &request()).await.is_err());
+    }
+
+    #[test]
+    fn a_tracker_is_moved_a_tier_later() {
+        let tiers = |text: &str| -> Vec<Vec<String>> { text.split('|').map(|tier| tier.split(',').map(str::to_owned).collect()).collect() };
+        let mut list = tiers("a,b|c|d");
+        assert!(demote(&mut list, "a"));
+        assert_eq!(list, tiers("b|c,a|d"));
+        // The tier it leaves empty is gone, and it goes on from where it is.
+        assert!(demote(&mut list, "b"));
+        assert_eq!(list, tiers("c,a,b|d"));
+        assert!(demote(&mut list, "a"));
+        assert_eq!(list, tiers("c,b|d,a"));
+        // Not beyond the last tier, and nothing for one that is not named.
+        assert!(!demote(&mut list, "a") && !demote(&mut list, "d") && !demote(&mut list, "x"));
+        assert_eq!(list, tiers("c,b|d,a"));
+        assert!(!demote(&mut Vec::new(), "a"));
     }
 }

@@ -6,6 +6,37 @@ Changes that are not released yet are collected under "Unreleased".
 
 ## Unreleased
 
+## 0.10.0
+
+### Changed
+
+- A tracker whose announce failed is tried last in its tier from then
+  on, after those not tried yet; the one that answers is tried first, as
+  before. The list of a torrent's trackers shows each tier in that
+  order: the tracker that works first, those that failed last.
+- A tracker that fails three times in a row is moved to the end of the
+  next tier, if there is one, and the daemon keeps it there over a
+  restart. Beside the tracker of a tier that answers, one that failed is
+  asked once more at each announce until it answers again or has left
+  the tier. The log says at `info` level when a tracker is moved.
+- In the web UI, the arrows beside a tracker move it out of a tier it
+  shares into one of its own, as before, and from a tier of its own into
+  the neighbouring one, where they exchanged the two tiers before. Every
+  arrangement of tiers can so be reached with the arrows, without the
+  text editor.
+
+### Added
+
+- In the library: `Torrent::demote_tracker`,
+  `Torrent::take_demoted_trackers` and `tracker::demote`.
+
+### Fixed
+
+- With WebRTC peers, a second connection to a peer the daemon is already
+  connected with is no longer made. Clients that take a new name for
+  every connection, as libtorrent does, could end up with several
+  connections to the daemon at once and be sent the same data on each.
+
 ## 0.9.0
 
 ### Added

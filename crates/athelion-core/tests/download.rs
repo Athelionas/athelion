@@ -211,6 +211,60 @@ async fn local_session() -> Session {
     Session::bind("127.0.0.1:0".parse().unwrap(), settings).await.unwrap()
 }
 
+/// In a tier, the tracker that answers is listed first and those that
+/// failed last, wherever the torrent names them.
+#[tokio::test(flavor = "multi_thread")]
+async fn lists_the_trackers_of_a_tier_that_failed_last() {
+    let data = payload();
+    let info_hash = Metainfo::from_bytes(&build_torrent(&data, None)).unwrap().info_hash;
+    let seeder = spawn_seeder(data.clone(), info_hash, Arc::new(AtomicBool::new(false))).await;
+    let tracker = spawn_tracker(seeder, Arc::default()).await;
+    let meta = Metainfo::from_bytes(&build_torrent(&data, None)).unwrap();
+    let session = local_session().await;
+    let dir = temp_dir("lists_the_trackers_of_a_tier_that_failed_last");
+    let torrent = start(&session, &meta, &dir, Vec::new());
+    let dead = |port: u16| format!("http://127.0.0.1:{port}/announce");
+    torrent.set_trackers(vec![vec![dead(1), tracker.clone(), dead(2)], vec![dead(3)]]);
+    let mut listed = torrent.trackers().await;
+    for _ in 0..1000 {
+        let settled = |tier: usize| listed.iter().any(|info| info.tier == tier && matches!(info.state, TrackerState::Working | TrackerState::Failed));
+        if listed.len() == 4 && listed.iter().any(|info| info.state == TrackerState::Working) && settled(1) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        listed = torrent.trackers().await;
+    }
+    assert_eq!(listed.iter().map(|info| info.tier).collect::<Vec<_>>(), [0, 0, 0, 1], "{listed:?}");
+    assert_eq!((listed[0].url.as_str(), listed[0].state), (tracker.as_str(), TrackerState::Working), "{listed:?}");
+    // The others of its tier failed before it answered, or were not tried.
+    let rank = |state: TrackerState| u8::from(state == TrackerState::Failed);
+    assert!(rank(listed[1].state) <= rank(listed[2].state), "{listed:?}");
+    assert_eq!((listed[3].url.as_str(), listed[3].state), (dead(3).as_str(), TrackerState::Failed), "{listed:?}");
+    // A tracker that keeps failing leaves its tier for the next, at its
+    // end, and the tier it leaves empty is gone. Said here by hand, as
+    // the torrent says it of one after three failures in a row.
+    assert!(torrent.take_demoted_trackers().is_empty());
+    torrent.demote_tracker(&dead(1));
+    torrent.demote_tracker(&dead(3)); // of the last tier: stays
+    torrent.demote_tracker(&tracker);
+    torrent.demote_tracker(&dead(2));
+    let mut listed = torrent.trackers().await;
+    for _ in 0..1000 {
+        // The others of the tier may never be tried: one answers.
+        if listed.iter().all(|info| info.tier == 0) && listed.iter().any(|info| info.state == TrackerState::Working) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        listed = torrent.trackers().await;
+    }
+    assert_eq!(torrent.take_demoted_trackers(), [dead(1), tracker.clone(), dead(2)]);
+    assert!(torrent.take_demoted_trackers().is_empty());
+    assert_eq!(listed.iter().map(|info| info.tier).collect::<Vec<_>>(), [0, 0, 0, 0], "{listed:?}");
+    assert_eq!((listed[0].url.as_str(), listed[0].state), (tracker.as_str(), TrackerState::Working), "{listed:?}");
+    torrent.stop().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn downloads_from_a_tracker_swarm_and_resumes() {
     let data = payload();
@@ -3719,7 +3773,15 @@ mod webtorrent {
         assert_eq!(peers.len(), 1, "{peers:?}");
         assert!(peers[0].webrtc && peers[0].outgoing && !peers[0].utp && !peers[0].encrypted, "{peers:?}");
         assert_eq!(peers[0].addr.port(), seeding.port(), "a data channel runs over the session's UDP port");
-        let peers = seed.peers().await;
+        // Each side greets by itself: the other may be a moment behind.
+        let mut peers = Vec::new();
+        for _ in 0..500 {
+            peers = seed.peers().await;
+            if !peers.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         assert!(peers.len() == 1 && peers[0].webrtc && !peers[0].outgoing, "{peers:?}");
         assert_eq!(peers[0].addr.port(), leeching.port());
         let trackers = leech.trackers().await;

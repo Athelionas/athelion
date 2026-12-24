@@ -896,11 +896,32 @@ impl Actor {
                 let _ = reply.send(absent);
             }
             Event::ListTrackers(reply) => {
-                let lists = self.tiers.iter().map(|tier| tier.status.lock().expect("tracker status lock").clone());
+                // Within a tier as it is tried: the one that answers
+                // first, those whose last announce failed last.
+                let lists = self.tiers.iter().map(|tier| {
+                    let mut list = tier.status.lock().expect("tracker status lock").clone();
+                    list.sort_by_key(|info| match info.state {
+                        TrackerState::Working => 0,
+                        TrackerState::Failed => 2,
+                        _ => 1,
+                    });
+                    list
+                });
                 let _ = reply.send(lists.flatten().collect());
             }
             Event::SetFiles { unwanted, high, low } => self.select(&unwanted, &high, &low),
             Event::SetTrackers(tiers) => self.set_trackers(tiers),
+            Event::Demote(url) => {
+                let mut tiers: Vec<Vec<String>> = self.tiers.iter().map(|tier| tier.urls.clone()).collect();
+                if tracker::demote(&mut tiers, &url) {
+                    tracing::info!(url, "the tracker keeps failing and is moved a tier later");
+                    self.set_trackers(tiers);
+                    let mut demoted = self.shared.tuning.demoted.lock().expect("demoted lock");
+                    if demoted.len() < MAX_TIERS * 64 {
+                        demoted.push(url);
+                    }
+                }
+            }
             Event::Reannounce => self.shared.reannounce.notify_waiters(),
             Event::Disconnect(addr) => {
                 self.turned_away.retain(|_, since| since.elapsed() < TURNED_AWAY_FOR);

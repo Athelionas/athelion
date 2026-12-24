@@ -63,6 +63,13 @@ pub(super) fn clean(text: &str) -> String {
     text.chars().filter(|c| !c.is_control()).take(200).collect()
 }
 
+/// Moves the trackers of a tier that failed to the end of the order
+/// they are tried in, keeping the order they failed in.
+fn demote(order: &mut Vec<usize>, failed: Vec<usize>) {
+    order.retain(|at| !failed.contains(at));
+    order.extend(failed);
+}
+
 pub(super) async fn announce_loop(
     tier: Vec<String>,
     status: Arc<Mutex<Vec<TrackerInfo>>>,
@@ -75,7 +82,8 @@ pub(super) async fn announce_loop(
     let mut event = tracker::Event::Started;
     let mut reachable: Option<&String> = None;
     // Trackers within a tier are tried in random order, and the one that
-    // answered is tried first from then on (BEP 12).
+    // answered is tried first from then on (BEP 12). One that failed is
+    // tried last from then on, after those not tried yet.
     let mut order: Vec<usize> = (0..tier.len()).collect();
     order.shuffle(&mut rand::rng());
     let mut last_scrape: Option<Instant> = None;
@@ -104,6 +112,8 @@ pub(super) async fn announce_loop(
         })
         .collect();
     let mut warned = vec![false; tier.len()];
+    // How often in a row each tracker failed.
+    let mut failures = vec![0u32; tier.len()];
     // A tracker that says it does not know the torrent by its other
     // info-hash is not asked about that one again.
     let mut refused = vec![false; tier.len()];
@@ -141,6 +151,7 @@ pub(super) async fn announce_loop(
         let mut wait = (MIN_ANNOUNCE_INTERVAL * 2u32.saturating_pow(failed_rounds.min(8))).min(MAX_ANNOUNCE_INTERVAL);
         let attempted = Instant::now();
         let mut answered = None;
+        let mut failed: Vec<usize> = Vec::new();
         for position in 0..order.len() {
             let at = order[position];
             if !usable[at] {
@@ -155,7 +166,7 @@ pub(super) async fn announce_loop(
                     debug!(url, peers = response.peers.len(), "tracker announce succeeded");
                     reachable = Some(url);
                     answered = Some(at);
-                    warned[at] = false;
+                    (warned[at], failures[at]) = (false, 0);
                     order[..=position].rotate_right(1);
                     wait = response.interval.clamp(MIN_ANNOUNCE_INTERVAL, MAX_ANNOUNCE_INTERVAL);
                     event = tracker::Event::None;
@@ -205,9 +216,49 @@ pub(super) async fn announce_loop(
                         info.error = Some(clean(&error.to_string()));
                         info.last_announce = Some(now);
                     });
+                    failed.push(at);
+                    // One that keeps failing goes a tier later; the
+                    // torrent starts the tiers that change anew.
+                    failures[at] += 1;
+                    if failures[at] == DEMOTE_AFTER && events.send(Event::Demote(url.clone())).await.is_err() {
+                        return;
+                    }
                 }
             }
         }
+        // Beside the one that answered, a tracker that failed before is
+        // asked once more each time, until it answers or has failed
+        // often enough to leave the tier: left alone, it would stay
+        // where it is for good.
+        let again: Vec<usize> = order.iter().copied().filter(|at| answered.is_some() && failures[*at] > 0 && !failed.contains(at)).collect();
+        for at in again {
+            let url = &tier[at];
+            let result = shared.session.trackers.announce(url, &request).await;
+            let now = SystemTime::now();
+            match result {
+                Ok(response) => {
+                    debug!(url, peers = response.peers.len(), "a tracker that failed answers again");
+                    (warned[at], failures[at]) = (false, 0);
+                    update(at, &|info| {
+                        (info.state, info.error, info.last_announce) = (TrackerState::Working, None, Some(now));
+                        info.peers = Some(response.peers.len() as u32);
+                        (info.seeders, info.leechers) = (response.seeders.or(info.seeders), response.leechers.or(info.leechers));
+                    });
+                    if events.send(Event::Peers(response.peers)).await.is_err() {
+                        return;
+                    }
+                }
+                Err(error) => {
+                    debug!(url, %error, "tracker announce failed again");
+                    update(at, &|info| (info.error, info.last_announce) = (Some(clean(&error.to_string())), Some(now)));
+                    failures[at] += 1;
+                    if failures[at] == DEMOTE_AFTER && events.send(Event::Demote(url.clone())).await.is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+        demote(&mut order, failed);
         failed_rounds = if answered.is_some() { 0 } else { failed_rounds + 1 };
         let next = SystemTime::now() + wait;
         for (info, _) in status.lock().expect("tracker status lock").iter_mut().zip(&usable).filter(|(_, usable)| **usable) {
@@ -277,5 +328,25 @@ pub(super) async fn announce_loop(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::demote;
+
+    /// A tracker that failed is tried after those that were not tried
+    /// yet; the one that answered was put first before.
+    #[test]
+    fn trackers_that_failed_are_tried_last() {
+        // 3 and 0 failed, then 2 answered and was put first.
+        let mut order = vec![2, 3, 0, 1, 4];
+        demote(&mut order, vec![3, 0]);
+        assert_eq!(order, [2, 1, 4, 3, 0]);
+        // Later 2 fails as well: the ones not tried come first.
+        demote(&mut order, vec![2]);
+        assert_eq!(order, [1, 4, 3, 0, 2]);
+        demote(&mut order, Vec::new());
+        assert_eq!(order, [1, 4, 3, 0, 2]);
     }
 }

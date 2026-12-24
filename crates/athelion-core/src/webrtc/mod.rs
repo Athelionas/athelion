@@ -11,6 +11,7 @@ mod connection;
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use tokio::net::UdpSocket;
@@ -42,6 +43,10 @@ pub(crate) struct Endpoint {
     /// the port on.
     pub(crate) public: OnceLock<Box<dyn Fn() -> Option<SocketAddr> + Send + Sync>>,
     routes: Mutex<Routes>,
+    /// The peers a connection is made or in the making with, by torrent
+    /// and by the name the peer goes by at the trackers, with how far
+    /// the connection is (a `Stage`).
+    met: Mutex<HashMap<Pair, Arc<AtomicU8>>>,
 }
 
 #[derive(Default)]
@@ -52,6 +57,42 @@ struct Routes {
     /// By the address a peer was heard from or said it has.
     by_addr: HashMap<SocketAddr, Route>,
 }
+
+/// A torrent and a peer of it, by the name it goes by at the trackers.
+type Pair = ([u8; 20], [u8; 20]);
+
+/// A connection with a peer of a torrent, made or in the making: while
+/// this lives, the session takes no second one from that peer.
+pub(crate) struct Meeting {
+    endpoint: Arc<Endpoint>,
+    key: Pair,
+    stage: Arc<AtomicU8>,
+}
+
+/// How far a connection with a peer is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Stage {
+    /// The peer's offer was answered.
+    Answered = 0,
+    /// The peer answered an offer of ours.
+    Offered = 1,
+    Open = 2,
+}
+
+impl Meeting {
+    pub(crate) fn opened(&self) {
+        self.stage.store(Stage::Open as u8, Ordering::Relaxed);
+    }
+}
+
+impl Drop for Meeting {
+    fn drop(&mut self) {
+        self.endpoint.met.lock().expect("met lock").remove(&self.key);
+    }
+}
+
+/// The meeting a connection stands for, once it is known whom it is with.
+pub(crate) type Held = Arc<Mutex<Option<Meeting>>>;
 
 /// Takes a connection out of the tables when it ends.
 struct Registration {
@@ -118,7 +159,17 @@ impl Endpoint {
     pub(crate) fn new(v4: Option<Arc<UdpSocket>>, v6: Option<Arc<UdpSocket>>, allow_private: bool) -> Arc<Self> {
         let bound = |socket: &Option<Arc<UdpSocket>>| socket.as_ref()?.local_addr().ok();
         let (bound4, bound6) = (bound(&v4), bound(&v6));
-        Arc::new(Endpoint { v4, v6, bound4, bound6, allow_private, refused: OnceLock::new(), public: OnceLock::new(), routes: Mutex::default() })
+        Arc::new(Endpoint {
+            v4,
+            v6,
+            bound4,
+            bound6,
+            allow_private,
+            refused: OnceLock::new(),
+            public: OnceLock::new(),
+            routes: Mutex::default(),
+            met: Mutex::default(),
+        })
     }
 
     /// The addresses peers are told to reach this host at for now, one
@@ -130,6 +181,30 @@ impl Endpoint {
             let ip = if bound.ip().is_unspecified() { outward(bound.is_ipv6())? } else { bound.ip() };
             Some(SocketAddr::new(ip, bound.port()))
         })
+    }
+
+    /// How far a connection with this peer for this torrent is, if
+    /// there is one.
+    pub(crate) fn met(&self, torrent: [u8; 20], peer: [u8; 20]) -> Option<Stage> {
+        let stage = self.met.lock().expect("met lock").get(&(torrent, peer))?.load(Ordering::Relaxed);
+        Some(match stage {
+            0 => Stage::Answered,
+            1 => Stage::Offered,
+            _ => Stage::Open,
+        })
+    }
+
+    /// Notes that a connection with this peer is in the making, by its
+    /// offer or by ours, unless there is one already. What is returned
+    /// stands for it until dropped.
+    pub(crate) fn meet(self: &Arc<Self>, torrent: [u8; 20], peer: [u8; 20], stage: Stage) -> Option<Meeting> {
+        let mut met = self.met.lock().expect("met lock");
+        if met.contains_key(&(torrent, peer)) {
+            return None;
+        }
+        let stage = Arc::new(AtomicU8::new(stage as u8));
+        met.insert((torrent, peer), stage.clone());
+        Some(Meeting { endpoint: self.clone(), key: (torrent, peer), stage })
     }
 
     /// Whether a peer at this address is spoken to at all.
@@ -266,5 +341,25 @@ mod tests {
         public.deliver(&record, peer);
         assert!(taken.try_recv().is_err());
         assert!(public.routes.lock().unwrap().by_addr.is_empty());
+    }
+
+    /// A peer of a torrent is met once at a time: again when the first
+    /// meeting is over, and the same peer for another torrent besides.
+    #[tokio::test]
+    async fn meets_a_peer_of_a_torrent_once_at_a_time() {
+        let socket = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let endpoint = Endpoint::new(Some(socket), None, true);
+        let (torrent, peer) = ([1; 20], [2; 20]);
+        assert_eq!(endpoint.met(torrent, peer), None);
+        let meeting = endpoint.meet(torrent, peer, Stage::Answered).unwrap();
+        assert_eq!(endpoint.met(torrent, peer), Some(Stage::Answered));
+        assert!(endpoint.meet(torrent, peer, Stage::Offered).is_none());
+        let other = endpoint.meet([3; 20], peer, Stage::Offered).unwrap();
+        assert_eq!(endpoint.met([3; 20], peer), Some(Stage::Offered));
+        meeting.opened();
+        assert_eq!(endpoint.met(torrent, peer), Some(Stage::Open));
+        drop((meeting, other));
+        assert_eq!(endpoint.met(torrent, peer), None);
+        assert!(endpoint.meet(torrent, peer, Stage::Offered).is_some());
     }
 }

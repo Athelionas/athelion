@@ -2511,6 +2511,29 @@ impl Manager {
                 warn!(%error, "could not store the metadata of a magnet link");
             }
         }
+        // Trackers that a torrent moved a tier later, as they kept
+        // failing, are kept there for the next start.
+        let moved: Vec<(InfoHash, TorrentRecord)> = {
+            let mut torrents = self.torrents();
+            let moved = torrents.iter_mut().filter_map(|(id, entry)| {
+                let demoted = entry.handle.as_ref()?.take_demoted_trackers();
+                let mut tiers = entry.tiers();
+                let before = tiers.clone();
+                for url in &demoted {
+                    tracker::demote(&mut tiers, url);
+                }
+                (tiers != before).then(|| {
+                    entry.record.trackers = Some(tiers);
+                    (*id, entry.record.clone())
+                })
+            });
+            moved.collect()
+        };
+        if !moved.is_empty()
+            && let Err(error) = blocking(&self.db, move |db| db.set_records(&moved)).await
+        {
+            warn!(%error, "could not store the new order of a torrent's trackers");
+        }
         // The rates of this second, for each torrent and for all together.
         let (down, up) = {
             let mut torrents = self.torrents();

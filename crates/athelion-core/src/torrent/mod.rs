@@ -148,6 +148,8 @@ const RENDEZVOUS_PATIENCE: Duration = Duration::from_secs(30);
 /// seconds.
 const RENDEZVOUS_RETURN: Duration = Duration::from_secs(8);
 const DHT_INTERVAL: Duration = Duration::from_secs(15 * 60);
+/// After this many failed announces in a row a tracker is moved a tier later.
+const DEMOTE_AFTER: u32 = 3;
 const DHT_RETRY_INTERVAL: Duration = Duration::from_secs(2 * 60);
 
 /// When a file of a torrent is downloaded, if at all.
@@ -247,6 +249,8 @@ struct Tuning {
     group: Mutex<Option<RateGroup>>,
     sequential: AtomicBool,
     edges_first: AtomicBool,
+    /// The trackers the torrent moved a tier later, until asked for.
+    demoted: Mutex<Vec<String>>,
 }
 
 impl Tuning {
@@ -530,6 +534,7 @@ impl Torrent {
             group: Mutex::new(options.group.clone()),
             sequential: AtomicBool::new(options.sequential),
             edges_first: AtomicBool::new(options.edges_first),
+            demoted: Mutex::default(),
         });
         let task = {
             let (session, resume, file, tuning, known) = (session.clone(), resume.clone(), file.clone(), tuning.clone(), known.clone());
@@ -691,6 +696,24 @@ impl Torrent {
                 Err(_) => Vec::new(),
             }
         }
+    }
+
+    /// The trackers the torrent has moved one tier later since this was
+    /// last asked, in the order it did so. A tracker whose announce
+    /// fails is tried last in its tier from then on; one that fails
+    /// three times in a row is moved to the end of the next tier, if
+    /// there is one, as [`tracker::demote`]
+    /// does. Whoever keeps the tiers for a later start applies the same
+    /// to what it keeps.
+    pub fn take_demoted_trackers(&self) -> Vec<String> {
+        std::mem::take(&mut *self.tuning.demoted.lock().expect("demoted lock"))
+    }
+
+    /// Moves a tracker one tier later, as the torrent does by itself to
+    /// one that keeps failing; it is then among those that
+    /// [`take_demoted_trackers`](Torrent::take_demoted_trackers) returns.
+    pub fn demote_tracker(&self, url: &str) {
+        self.command(Event::Demote(url.to_owned()));
     }
 
     /// Replaces the tracker tiers. Tiers that stay the same keep running;
@@ -911,6 +934,8 @@ pub(crate) enum Event {
         low: Vec<usize>,
     },
     SetTrackers(Vec<Vec<String>>),
+    /// A tracker failed several times in a row.
+    Demote(String),
     Reannounce,
     /// Close the connection to a peer and forget its address.
     Disconnect(SocketAddr),
