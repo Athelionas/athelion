@@ -139,7 +139,10 @@ fn set_password(config_path: &Path) -> Result<(), AnyError> {
 
 #[tokio::main]
 async fn run(config_path: &Path) -> Result<(), AnyError> {
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    // Unless `RUST_LOG` says otherwise: what this program has to say, and
+    // of the libraries it uses only what went wrong. Some of them, the
+    // WebRTC one among them, tell of every connection otherwise.
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn,athelion_daemon=info,athelion_core=info"));
     // Under systemd the journal keeps the time, and takes the priority of
     // a line from its first characters; elsewhere the lines are for eyes.
     match stderr_is_the_journal() {

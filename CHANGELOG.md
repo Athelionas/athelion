@@ -6,6 +6,15 @@ Changes that are not released yet are collected under "Unreleased".
 
 ## Unreleased
 
+## 0.10.1
+
+### Fixed
+
+- The daemon's log no longer carries what the WebRTC library says of
+  every connection it makes and ends (about ten lines each, at `info`
+  level, since 0.9.0). Of the libraries the daemon uses, the log now
+  has warnings and errors only, unless `RUST_LOG` asks for more.
+
 ## 0.10.0
 
 ### Changed
