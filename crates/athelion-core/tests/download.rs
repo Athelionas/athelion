@@ -1441,7 +1441,7 @@ async fn a_seed_calls_on_peers_that_may_want_it() {
             }
             let _ = stream.write_all(&Handshake { reserved: [0; 8], info_hash, peer_id: *b"-XX0004-hasitall0000" }.to_bytes()).await;
             let mut bits = vec![0xffu8; pieces.div_ceil(8)];
-            if pieces % 8 != 0 {
+            if !pieces.is_multiple_of(8) {
                 *bits.last_mut().unwrap() = 0xff << (8 - pieces % 8);
             }
             let _ = wire::write_message(&mut stream, &Message::Bitfield(bits)).await;

@@ -276,10 +276,10 @@ async fn run(config_path: &Path) -> Result<(), AnyError> {
                 second = second.wrapping_add(1);
                 interval.tick().await;
                 manager.tick().await;
-                if second % DHT_SAVE_INTERVAL == 0 {
+                if second.is_multiple_of(DHT_SAVE_INTERVAL) {
                     manager.save_dht_nodes().await;
                 }
-                if second % RESUME_SAVE_INTERVAL == 0 {
+                if second.is_multiple_of(RESUME_SAVE_INTERVAL) {
                     if let Err(error) = manager.save_resume().await {
                         warn!(%error, "could not save resume data");
                     }

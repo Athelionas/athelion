@@ -20,7 +20,7 @@ impl Bitfield {
         if bytes.len() != len.div_ceil(8) as usize {
             return None;
         }
-        if len % 8 != 0 && bytes[bytes.len() - 1] & (0xff >> (len % 8)) != 0 {
+        if !len.is_multiple_of(8) && bytes[bytes.len() - 1] & (0xff >> (len % 8)) != 0 {
             return None;
         }
         Some(Bitfield { bytes: bytes.to_vec(), len })

@@ -1464,7 +1464,7 @@ impl Actor {
             self.shared.reannounce.notify_waiters();
         }
         self.ticks += 1;
-        self.rechoke(self.ticks % 3 == 0);
+        self.rechoke(self.ticks.is_multiple_of(3));
         self.fill_all();
     }
 

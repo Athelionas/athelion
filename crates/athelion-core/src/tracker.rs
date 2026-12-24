@@ -562,7 +562,7 @@ fn parse_http_response(body: &[u8]) -> Result<AnnounceResponse, Error> {
 }
 
 pub(crate) fn compact_v4(bytes: &[u8]) -> Result<impl Iterator<Item = SocketAddr> + '_, Error> {
-    if bytes.len() % 6 != 0 {
+    if !bytes.len().is_multiple_of(6) {
         return Err(Error::Malformed("compact IPv4 peer list"));
     }
     Ok(bytes.chunks_exact(6).map(|c| {
@@ -572,7 +572,7 @@ pub(crate) fn compact_v4(bytes: &[u8]) -> Result<impl Iterator<Item = SocketAddr
 }
 
 pub(crate) fn compact_v6(bytes: &[u8]) -> Result<impl Iterator<Item = SocketAddr> + '_, Error> {
-    if bytes.len() % 18 != 0 {
+    if !bytes.len().is_multiple_of(18) {
         return Err(Error::Malformed("compact IPv6 peer list"));
     }
     Ok(bytes.chunks_exact(18).map(|c| {

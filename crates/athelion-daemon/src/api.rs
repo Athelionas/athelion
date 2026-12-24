@@ -465,10 +465,10 @@ async fn login(State(state): State<AppState>, parts: Parts, Json(login): Json<Lo
 }
 
 async fn logout(State(state): State<AppState>, parts: Parts) -> Response {
-    if let Some(token) = session_token(&parts.headers) {
-        if let Err(error) = state.db.remove_session(&auth::token_digest(token)) {
-            return internal("could not remove session", error);
-        }
+    if let Some(token) = session_token(&parts.headers)
+        && let Err(error) = state.db.remove_session(&auth::token_digest(token))
+    {
+        return internal("could not remove session", error);
     }
     let secure = state.secure_cookies || client(&state.trusted_proxies, &parts).https;
     (StatusCode::NO_CONTENT, [(SET_COOKIE, cookie(secure, "", Some(0)))]).into_response()

@@ -5,11 +5,15 @@ members = ["crates/athelion-core", "crates/athelion-cli", "crates/athelion-daemo
 [workspace.package]
 version = "0.10.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 license = "GPL-3.0-or-later"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+# Slices cut into pieces of a fixed length read well as they are.
+chunks_exact_to_as_chunks = "allow"
 
 [workspace.dependencies]
 athelion-core = { path = "crates/athelion-core" }

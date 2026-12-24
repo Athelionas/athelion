@@ -25,6 +25,11 @@ Changes that are not released yet are collected under "Unreleased".
   arrangement of tiers can so be reached with the arrows, without the
   text editor.
 
+- Building needs Rust 1.88 or later (1.85 before): the `time` crate,
+  which the WebRTC implementation brings in, is taken in its version
+  0.3.47, which closes GHSA-r6v5-fh4h-64xc (a parser of dates that
+  could be made to exhaust the stack; nothing here hands it input).
+
 ### Added
 
 - In the library: `Torrent::demote_tracker`,

@@ -641,7 +641,7 @@ pub(crate) fn leads_to_root(root: &[u8; 32], chunk: u32, hashes: &[[u8; 32]], be
     let mut top = merkle_root(hashes.to_vec(), hashes.len(), filler);
     let mut position = chunk;
     for other in beside {
-        top = if position % 2 == 0 { pair(&top, other) } else { pair(other, &top) };
+        top = if position.is_multiple_of(2) { pair(&top, other) } else { pair(other, &top) };
         position /= 2;
     }
     top == *root
